@@ -43,12 +43,12 @@ where
                 let l = l.parse::<usize>().ok()?;
                 Some(DocumentId::new(h, l))
             })
-            .ok_or_else(|| de::Error::custom(format!("Invalid key '{key}'")))?;
+            .ok_or_else(|| de::Error::custom(format!("Clé invalide '{key}'")))?;
 
         let decoded_data = STANDARD.decode(&base64_str).map_err(de::Error::custom)?;
 
         if decoded_data.len() % std::mem::size_of::<f32>() != 0 {
-            return Err(de::Error::custom(format!("Invalid vector at '{key}'")));
+            return Err(de::Error::custom(format!("Vecteur invalide à '{key}'")));
         }
 
         let num_f32s = decoded_data.len() / std::mem::size_of::<f32>();

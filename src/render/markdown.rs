@@ -33,7 +33,7 @@ pub struct MarkdownRender {
 impl MarkdownRender {
     pub fn init(options: RenderOptions) -> Result<Self> {
         let syntax_set: SyntaxSet =
-            decode_bin(SYNTAXES).with_context(|| "MarkdownRender: invalid syntaxes binary")?;
+            decode_bin(SYNTAXES).with_context(|| "MarkdownRender : binaire de syntaxes invalide")?;
 
         let code_color = options
             .theme
@@ -50,7 +50,7 @@ impl MarkdownRender {
                     } else {
                         let value = value
                             .parse::<u16>()
-                            .map_err(|_| anyhow!("Invalid wrap value"))?;
+                            .map_err(|_| anyhow!("Valeur wrap invalide"))?;
                         Some(columns.min(value))
                     }
                 }

@@ -77,7 +77,7 @@ macro_rules! register_client {
             None
             $(.or_else(|| $client::init(config, &model)))+
             .ok_or_else(|| {
-                anyhow::anyhow!("Invalid model '{}'", model.id())
+                anyhow::anyhow!("Modèle invalide '{}'", model.id())
             })
         }
 
@@ -96,7 +96,7 @@ macro_rules! register_client {
             if let Some(ret) = create_openai_compatible_client_config(client).await? {
                 return Ok(ret);
             }
-            anyhow::bail!("Unknown client '{}'", client)
+            anyhow::bail!("Client inconnu '{}'", client)
         }
 
         static ALL_CLIENT_NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -232,7 +232,7 @@ macro_rules! config_get_fn {
             std::env::var(&env_name)
                 .ok()
                 .or_else(|| self.config.$field_name.clone())
-                .ok_or_else(|| anyhow::anyhow!("Miss '{}'", stringify!($field_name)))
+                .ok_or_else(|| anyhow::anyhow!("Champ manquant '{}'", stringify!($field_name)))
         }
     };
 }
@@ -240,6 +240,6 @@ macro_rules! config_get_fn {
 #[macro_export]
 macro_rules! unsupported_model {
     ($name:expr) => {
-        anyhow::bail!("Unsupported model '{}'", $name)
+        anyhow::bail!("Modèle non pris en charge '{}'", $name)
     };
 }

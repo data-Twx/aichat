@@ -69,22 +69,22 @@ const SYNC_MODELS_URL: &str =
     "https://raw.githubusercontent.com/sigoden/aichat/refs/heads/main/models.yaml";
 
 const SUMMARIZE_PROMPT: &str =
-    "Summarize the discussion briefly in 200 words or less to use as a prompt for future context.";
-const SUMMARY_PROMPT: &str = "This is a summary of the chat history as a recap: ";
+    "Résume brièvement la discussion en 200 mots ou moins pour servir de contexte futur.";
+const SUMMARY_PROMPT: &str = "Voici un résumé de l’historique de la conversation : ";
 
-const RAG_TEMPLATE: &str = r#"Answer the query based on the context while respecting the rules. (user query, some textual context and rules, all inside xml tags)
+const RAG_TEMPLATE: &str = r#"Réponds à la requête en te basant sur le contexte tout en respectant les règles. (requête de l’utilisateur, contexte textuel et règles, le tout entre balises xml)
 
 <context>
 __CONTEXT__
 </context>
 
 <rules>
-- If you don't know, just say so.
-- If you are not sure, ask for clarification.
-- Answer in the same language as the user query.
-- If the context appears unreadable or of poor quality, tell the user then answer as best as you can.
-- If the answer is not in the context but you think you know the answer, explain that to the user then answer with your own knowledge.
-- Answer directly and without using xml tags.
+- Si tu ne sais pas, dis-le simplement.
+- Si tu n’es pas sûr, demande une clarification.
+- Réponds dans la même langue que la requête de l’utilisateur.
+- Si le contexte semble illisible ou de mauvaise qualité, préviens l’utilisateur puis réponds au mieux.
+- Si la réponse ne figure pas dans le contexte mais que tu penses la connaître, explique-le à l’utilisateur puis réponds avec tes propres connaissances.
+- Réponds directement et sans utiliser de balises xml.
 </rules>
 
 <user_query>
@@ -292,7 +292,7 @@ impl Config {
         } else if let Ok(v) = env::var("XDG_CONFIG_HOME") {
             PathBuf::from(v).join(env!("CARGO_CRATE_NAME"))
         } else {
-            let dir = dirs::config_dir().expect("No user's config directory");
+            let dir = dirs::config_dir().expect("Aucun dossier de configuration utilisateur");
             dir.join(env!("CARGO_CRATE_NAME"))
         }
     }
@@ -492,7 +492,7 @@ impl Config {
         let editor = self.editor()?;
         edit_file(&editor, &config_path)?;
         println!(
-            "NOTE: Remember to restart {} if there are changes made to '{}",
+            "REMARQUE : pensez à redémarrer {} en cas de modification de '{}'",
             env!("CARGO_CRATE_NAME"),
             config_path.display(),
         );
@@ -552,7 +552,7 @@ impl Config {
                     .map(|v| format!("  {v}"))
                     .collect::<Vec<_>>()
                     .join("\n");
-                Ok(format!("{output}session:\n{session}"))
+                Ok(format!("{output}session :\n{session}"))
             } else {
                 Ok(output)
             }
@@ -587,7 +587,7 @@ impl Config {
                 "max_output_tokens",
                 role.model()
                     .max_tokens_param()
-                    .map(|v| format!("{v} (current model)"))
+                    .map(|v| format!("{v} (modèle actuel)"))
                     .unwrap_or_else(|| "null".into()),
             ),
             ("save_session", format_option_value(&self.save_session)),
@@ -629,7 +629,7 @@ impl Config {
     pub fn update(config: &GlobalConfig, data: &str) -> Result<()> {
         let parts: Vec<&str> = data.split_whitespace().collect();
         if parts.len() != 2 {
-            bail!("Usage: .set <key> <value>. If value is null, unset key.");
+            bail!("Utilisation : .set <clé> <valeur>. Si la valeur est null, la clé est supprimée.");
         }
         let key = parts[0];
         let value = parts[1];
@@ -663,33 +663,33 @@ impl Config {
                 Self::set_rag_reranker_model(config, value)?;
             }
             "rag_top_k" => {
-                let value = value.parse().with_context(|| "Invalid value")?;
+                let value = value.parse().with_context(|| "Valeur invalide")?;
                 Self::set_rag_top_k(config, value)?;
             }
             "dry_run" => {
-                let value = value.parse().with_context(|| "Invalid value")?;
+                let value = value.parse().with_context(|| "Valeur invalide")?;
                 config.write().dry_run = value;
             }
             "function_calling" => {
-                let value = value.parse().with_context(|| "Invalid value")?;
+                let value = value.parse().with_context(|| "Valeur invalide")?;
                 if value && config.write().functions.is_empty() {
-                    bail!("Function calling cannot be enabled because no functions are installed.")
+                    bail!("L’appel de fonctions ne peut pas être activé car aucune fonction n’est installée.")
                 }
                 config.write().function_calling = value;
             }
             "stream" => {
-                let value = value.parse().with_context(|| "Invalid value")?;
+                let value = value.parse().with_context(|| "Valeur invalide")?;
                 config.write().stream = value;
             }
             "save" => {
-                let value = value.parse().with_context(|| "Invalid value")?;
+                let value = value.parse().with_context(|| "Valeur invalide")?;
                 config.write().save = value;
             }
             "highlight" => {
-                let value = value.parse().with_context(|| "Invalid value")?;
+                let value = value.parse().with_context(|| "Valeur invalide")?;
                 config.write().highlight = value;
             }
-            _ => bail!("Unknown key '{key}'"),
+            _ => bail!("Clé inconnue '{key}'"),
         }
         Ok(())
     }
@@ -701,7 +701,7 @@ impl Config {
             "rag" => (Self::rags_dir(), Some(".yaml")),
             "macro" => (Self::macros_dir(), Some(".yaml")),
             "agent-data" => (Self::agents_data_dir(), None),
-            _ => bail!("Unknown kind '{kind}'"),
+            _ => bail!("Type inconnu '{kind}'"),
         };
         let names = match read_dir(&dir) {
             Ok(rd) => {
@@ -728,14 +728,14 @@ impl Config {
         };
 
         if names.is_empty() {
-            bail!("No {kind} to delete")
+            bail!("Aucun élément '{kind}' à supprimer")
         }
 
-        let select_names = MultiSelect::new(&format!("Select {kind} to delete:"), names)
+        let select_names = MultiSelect::new(&format!("Sélectionnez les éléments '{kind}' à supprimer :"), names)
             .with_validator(|list: &[ListOption<&String>]| {
                 if list.is_empty() {
                     Ok(Validation::Invalid(
-                        "At least one item must be selected".into(),
+                        "Au moins un élément doit être sélectionné".into(),
                     ))
                 } else {
                     Ok(Validation::Valid)
@@ -748,18 +748,18 @@ impl Config {
                 Some(ext) => {
                     let path = dir.join(format!("{name}{ext}"));
                     remove_file(&path).with_context(|| {
-                        format!("Failed to delete {kind} at '{}'", path.display())
+                        format!("Échec de la suppression de '{kind}' à '{}'", path.display())
                     })?;
                 }
                 None => {
                     let path = dir.join(name);
                     remove_dir_all(&path).with_context(|| {
-                        format!("Failed to delete {kind} at '{}'", path.display())
+                        format!("Échec de la suppression de '{kind}' à '{}'", path.display())
                     })?;
                 }
             }
         }
-        println!("✓ Successfully deleted {kind}.");
+        println!("✓ Élément '{kind}' supprimé avec succès.");
         Ok(())
     }
 
@@ -835,7 +835,7 @@ impl Config {
         } else {
             value
                 .parse::<u16>()
-                .map_err(|_| anyhow!("Invalid wrap value"))?;
+                .map_err(|_| anyhow!("Valeur wrap invalide"))?;
             self.wrap = Some(value.into())
         }
         Ok(())
@@ -878,7 +878,7 @@ impl Config {
 
     pub fn use_role_obj(&mut self, role: Role) -> Result<()> {
         if self.agent.is_some() {
-            bail!("Cannot perform this operation because you are using a agent")
+            bail!("Impossible d’effectuer cette opération car un agent est actif")
         }
         if let Some(session) = self.session.as_mut() {
             session.guard_empty()?;
@@ -895,12 +895,12 @@ impl Config {
                 let role = session.to_role();
                 Ok(role.export())
             } else {
-                bail!("No session role")
+                bail!("Aucun rôle de session")
             }
         } else if let Some(role) = &self.role {
             Ok(role.export())
         } else {
-            bail!("No role")
+            bail!("Aucun rôle")
         }
     }
 
@@ -948,15 +948,15 @@ impl Config {
 
     pub fn new_role(&mut self, name: &str) -> Result<()> {
         if self.macro_flag {
-            bail!("No role");
+            bail!("Aucun rôle");
         }
-        let ans = Confirm::new("Create a new role?")
+        let ans = Confirm::new("Créer un nouveau rôle ?")
             .with_default(true)
             .prompt()?;
         if ans {
             self.upsert_role(name)?;
         } else {
-            bail!("No role");
+            bail!("Aucun rôle");
         }
         Ok(())
     }
@@ -968,15 +968,15 @@ impl Config {
                 if session.is_empty() {
                     role_name = Some(name);
                 } else {
-                    bail!("Cannot perform this operation because you are in a non-empty session")
+                    bail!("Impossible d’effectuer cette opération dans une session non vide")
                 }
             } else {
-                bail!("No role")
+                bail!("Aucun rôle")
             }
         } else {
             role_name = self.role.as_ref().map(|v| v.name().to_string());
         }
-        let name = role_name.ok_or_else(|| anyhow!("No role"))?;
+        let name = role_name.ok_or_else(|| anyhow!("Aucun rôle"))?;
         self.upsert_role(&name)?;
         self.use_role(&name)
     }
@@ -987,7 +987,7 @@ impl Config {
         let editor = self.editor()?;
         edit_file(&editor, &role_path)?;
         if self.working_mode.is_repl() {
-            println!("✓ Saved the role to '{}'.", role_path.display());
+            println!("✓ Rôle enregistré dans '{}'.", role_path.display());
         }
         Ok(())
     }
@@ -996,23 +996,23 @@ impl Config {
         let mut role_name = match &self.role {
             Some(role) => {
                 if role.has_args() {
-                    bail!("Unable to save the role with arguments (whose name contains '#')")
+                    bail!("Impossible d’enregistrer un rôle avec arguments (nom contenant '#')")
                 }
                 match name {
                     Some(v) => v.to_string(),
                     None => role.name().to_string(),
                 }
             }
-            None => bail!("No role"),
+            None => bail!("Aucun rôle"),
         };
         if role_name == TEMP_ROLE_NAME {
-            role_name = Text::new("Role name:")
+            role_name = Text::new("Nom du rôle :")
                 .with_validator(|input: &str| {
                     let input = input.trim();
                     if input.is_empty() {
-                        Ok(Validation::Invalid("This name is required".into()))
+                        Ok(Validation::Invalid("Ce nom est obligatoire".into()))
                     } else if input == TEMP_ROLE_NAME {
-                        Ok(Validation::Invalid("This name is reserved".into()))
+                        Ok(Validation::Invalid("Ce nom est réservé".into()))
                     } else {
                         Ok(Validation::Valid)
                     }
@@ -1073,7 +1073,7 @@ impl Config {
     pub fn use_session(&mut self, session_name: Option<&str>) -> Result<()> {
         if self.session.is_some() {
             bail!(
-                "Already in a session, please run '.exit session' first to exit the current session."
+                "Déjà dans une session, exécutez d’abord '.exit session' pour quitter la session active."
             );
         }
         let mut session;
@@ -1082,7 +1082,7 @@ impl Config {
                 let session_file = self.session_file(TEMP_SESSION_NAME);
                 if session_file.exists() {
                     remove_file(session_file).with_context(|| {
-                        format!("Failed to cleanup previous '{TEMP_SESSION_NAME}' session")
+                        format!("Échec du nettoyage de la session précédente '{TEMP_SESSION_NAME}'")
                     })?;
                 }
                 session = Some(Session::new(self, TEMP_SESSION_NAME));
@@ -1110,7 +1110,7 @@ impl Config {
                         && self.agent.is_some() == input.with_agent()
                     {
                         let ans = Confirm::new(
-                            "Start a session that incorporates the last question and answer?",
+                            "Démarrer une session qui reprend la dernière question et réponse ?",
                         )
                         .with_default(false)
                         .prompt()?;
@@ -1141,7 +1141,7 @@ impl Config {
             });
             session.render(&mut markdown_render, &agent_info)
         } else {
-            bail!("No session")
+            bail!("Aucune session")
         }
     }
 
@@ -1163,7 +1163,7 @@ impl Config {
                     .unwrap_or_else(|| session.name())
                     .to_string(),
             },
-            None => bail!("No session"),
+            None => bail!("Aucune session"),
         };
         let session_path = self.session_file(&session_name);
         if let Some(session) = self.session.as_mut() {
@@ -1175,14 +1175,14 @@ impl Config {
     pub fn edit_session(&mut self) -> Result<()> {
         let name = match &self.session {
             Some(session) => session.name().to_string(),
-            None => bail!("No session"),
+            None => bail!("Aucune session"),
         };
         let session_path = self.session_file(&name);
         self.save_session(Some(&name))?;
         let editor = self.editor()?;
         edit_file(&editor, &session_path).with_context(|| {
             format!(
-                "Failed to edit '{}' with '{editor}'",
+                "Échec de l’édition de '{}' avec '{editor}'",
                 session_path.display()
             )
         })?;
@@ -1198,7 +1198,7 @@ impl Config {
             }
             session.clear_messages();
         } else {
-            bail!("No session")
+            bail!("Aucune session")
         }
         self.discontinuous_last_message();
         Ok(())
@@ -1208,7 +1208,7 @@ impl Config {
         if let Some(session) = self.session.as_mut() {
             session.set_save_session_this_time();
         } else {
-            bail!("No session")
+            bail!("Aucune session")
         }
         Ok(())
     }
@@ -1243,11 +1243,11 @@ impl Config {
         };
         print!(
             "\n📢 {}\n",
-            color.italic().paint("Compressing the session."),
+            color.italic().paint("Compression de la session."),
         );
         tokio::spawn(async move {
             if let Err(err) = Config::compress_session(&config).await {
-                warn!("Failed to compress the session: {err}");
+                warn!("Échec de la compression de la session : {err}");
             }
             if let Some(session) = config.write().session.as_mut() {
                 session.set_compressing(false);
@@ -1259,10 +1259,10 @@ impl Config {
         match config.read().session.as_ref() {
             Some(session) => {
                 if !session.has_user_messages() {
-                    bail!("No need to compress since there are no messages in the session")
+                    bail!("Pas besoin de compresser : la session ne contient aucun message")
                 }
             }
-            None => bail!("No session"),
+            None => bail!("Aucune session"),
         }
 
         let prompt = config
@@ -1307,10 +1307,10 @@ impl Config {
         } else {
             nu_ansi_term::Color::DarkGray
         };
-        print!("\n📢 {}\n", color.italic().paint("Autonaming the session."),);
+        print!("\n📢 {}\n", color.italic().paint("Nommage automatique de la session."),);
         tokio::spawn(async move {
             if let Err(err) = Config::autoname_session(&config).await {
-                warn!("Failed to autonaming the session: {err}");
+                warn!("Échec du nommage automatique de la session : {err}");
             }
             if let Some(session) = config.write().session.as_mut() {
                 session.set_autonaming(false);
@@ -1326,7 +1326,7 @@ impl Config {
             .and_then(|v| v.chat_history_for_autonaming())
         {
             Some(v) => v,
-            None => bail!("No chat history"),
+            None => bail!("Aucun historique de conversation"),
         };
         let role = config.read().retrieve_role(CREATE_TITLE_ROLE)?;
         let input = Input::from_str(config, &text, Some(role));
@@ -1343,14 +1343,14 @@ impl Config {
         abort_signal: AbortSignal,
     ) -> Result<()> {
         if config.read().agent.is_some() {
-            bail!("Cannot perform this operation because you are using a agent")
+            bail!("Impossible d’effectuer cette opération car un agent est actif")
         }
         let rag = match rag {
             None => {
                 let rag_path = config.read().rag_file(TEMP_RAG_NAME);
                 if rag_path.exists() {
                     remove_file(&rag_path).with_context(|| {
-                        format!("Failed to cleanup previous '{TEMP_RAG_NAME}' rag")
+                        format!("Échec du nettoyage du RAG précédent '{TEMP_RAG_NAME}'")
                     })?;
                 }
                 Rag::init(config, TEMP_RAG_NAME, &rag_path, &[], abort_signal).await?
@@ -1359,7 +1359,7 @@ impl Config {
                 let rag_path = config.read().rag_file(name);
                 if !rag_path.exists() {
                     if config.read().working_mode.is_cmd() {
-                        bail!("Unknown RAG '{name}'")
+                        bail!("RAG inconnu '{name}'")
                     }
                     Rag::init(config, name, &rag_path, &[], abort_signal).await?
                 } else {
@@ -1374,19 +1374,19 @@ impl Config {
     pub async fn edit_rag_docs(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
         let mut rag = match config.read().rag.clone() {
             Some(v) => v.as_ref().clone(),
-            None => bail!("No RAG"),
+            None => bail!("Aucun RAG"),
         };
 
         let document_paths = rag.document_paths();
         let temp_file = temp_file(&format!("-rag-{}", rag.name()), ".txt");
         tokio::fs::write(&temp_file, &document_paths.join("\n"))
             .await
-            .with_context(|| format!("Failed to write to '{}'", temp_file.display()))?;
+            .with_context(|| format!("Échec de l’écriture dans '{}'", temp_file.display()))?;
         let editor = config.read().editor()?;
         edit_file(&editor, &temp_file)?;
         let new_document_paths = tokio::fs::read_to_string(&temp_file)
             .await
-            .with_context(|| format!("Failed to read '{}'", temp_file.display()))?;
+            .with_context(|| format!("Échec de la lecture de '{}'", temp_file.display()))?;
         let new_document_paths = new_document_paths
             .split('\n')
             .filter_map(|v| {
@@ -1399,7 +1399,7 @@ impl Config {
             })
             .collect::<Vec<_>>();
         if new_document_paths.is_empty() || new_document_paths == document_paths {
-            bail!("No changes")
+            bail!("Aucune modification")
         }
         rag.refresh_document_paths(&new_document_paths, false, config, abort_signal)
             .await?;
@@ -1410,7 +1410,7 @@ impl Config {
     pub async fn rebuild_rag(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
         let mut rag = match config.read().rag.clone() {
             Some(v) => v.as_ref().clone(),
-            None => bail!("No RAG"),
+            None => bail!("Aucun RAG"),
         };
         let document_paths = rag.document_paths().to_vec();
         rag.refresh_document_paths(&document_paths, true, config, abort_signal)
@@ -1423,9 +1423,9 @@ impl Config {
         match config.read().rag.as_ref() {
             Some(rag) => match rag.get_last_sources() {
                 Some(v) => Ok(v),
-                None => bail!("No sources"),
+                None => bail!("Aucune source"),
             },
-            None => bail!("No RAG"),
+            None => bail!("Aucun RAG"),
         }
     }
 
@@ -1433,7 +1433,7 @@ impl Config {
         if let Some(rag) = &self.rag {
             rag.export()
         } else {
-            bail!("No RAG")
+            bail!("Aucun RAG")
         }
     }
 
@@ -1492,10 +1492,10 @@ impl Config {
         abort_signal: AbortSignal,
     ) -> Result<()> {
         if !config.read().function_calling {
-            bail!("Please enable function calling before using the agent.");
+            bail!("Veuillez activer l’appel de fonctions avant d’utiliser un agent.");
         }
         if config.read().agent.is_some() {
-            bail!("Already in a agent, please run '.exit agent' first to exit the current agent.");
+            bail!("Déjà dans un agent, exécutez d’abord '.exit agent' pour quitter l’agent actif.");
         }
         let agent = Agent::init(config, agent_name, abort_signal).await?;
         let session = session_name.map(|v| v.to_string()).or_else(|| {
@@ -1519,7 +1519,7 @@ impl Config {
         if let Some(agent) = &self.agent {
             agent.export()
         } else {
-            bail!("No agent")
+            bail!("Aucun agent")
         }
     }
 
@@ -1527,14 +1527,14 @@ impl Config {
         if let Some(agent) = &self.agent {
             Ok(agent.banner())
         } else {
-            bail!("No agent")
+            bail!("Aucun agent")
         }
     }
 
     pub fn edit_agent_config(&self) -> Result<()> {
         let agent_name = match &self.agent {
             Some(agent) => agent.name(),
-            None => bail!("No agent"),
+            None => bail!("Aucun agent"),
         };
         let agent_config_path = Config::agent_config_file(agent_name);
         ensure_parent_exists(&agent_config_path)?;
@@ -1543,12 +1543,12 @@ impl Config {
                 &agent_config_path,
                 "# see https://github.com/sigoden/aichat/blob/main/config.agent.example.yaml\n",
             )
-            .with_context(|| format!("Failed to write to '{}'", agent_config_path.display()))?;
+            .with_context(|| format!("Échec de l’écriture dans '{}'", agent_config_path.display()))?;
         }
         let editor = self.editor()?;
         edit_file(&editor, &agent_config_path)?;
         println!(
-            "NOTE: Remember to reload the agent if there are changes made to '{}'",
+            "REMARQUE : pensez à recharger l’agent en cas de modification de '{}'",
             agent_config_path.display()
         );
         Ok(())
@@ -1580,7 +1580,7 @@ impl Config {
 
     pub fn load_macro(name: &str) -> Result<Macro> {
         let path = Self::macro_file(name);
-        let err = || format!("Failed to load macro '{name}' at '{}'", path.display());
+        let err = || format!("Échec du chargement de la macro '{name}' à '{}'", path.display());
         let content = read_to_string(&path).with_context(err)?;
         let value: Macro = serde_yaml::from_str(&content).with_context(err)?;
         Ok(value)
@@ -1593,9 +1593,9 @@ impl Config {
 
     pub fn new_macro(&mut self, name: &str) -> Result<()> {
         if self.macro_flag {
-            bail!("No macro");
+            bail!("Aucune macro");
         }
-        let ans = Confirm::new("Create a new macro?")
+        let ans = Confirm::new("Créer une nouvelle macro ?")
             .with_default(true)
             .prompt()?;
         if ans {
@@ -1604,7 +1604,7 @@ impl Config {
             let editor = self.editor()?;
             edit_file(&editor, &macro_path)?;
         } else {
-            bail!("No macro");
+            bail!("Aucune macro");
         }
         Ok(())
     }
@@ -1628,7 +1628,7 @@ impl Config {
             None => return Ok(()),
         };
 
-        let err_msg = || format!("Invalid prelude '{prelude}");
+        let err_msg = || format!("Préambule invalide '{prelude}");
         match prelude.split_once(':') {
             Some(("role", name)) => {
                 self.use_role(name).with_context(err_msg)?;
@@ -1732,7 +1732,7 @@ impl Config {
             which::which(&editor).ok().map(|_| editor)
         })
         .clone()
-        .ok_or_else(|| anyhow!("Editor not found. Please add the `editor` configuration or set the $EDITOR or $VISUAL environment variable."))
+        .ok_or_else(|| anyhow!("Éditeur introuvable. Ajoutez la configuration `editor` ou définissez la variable d’environnement $EDITOR ou $VISUAL."))
     }
 
     pub fn repl_complete(
@@ -1867,24 +1867,24 @@ impl Config {
     }
 
     pub async fn sync_models(url: &str, abort_signal: AbortSignal) -> Result<()> {
-        let content = abortable_run_with_spinner(fetch(url), "Fetching models.yaml", abort_signal)
+        let content = abortable_run_with_spinner(fetch(url), "Récupération de models.yaml", abort_signal)
             .await
-            .with_context(|| format!("Failed to fetch '{url}'"))?;
-        println!("✓ Fetched '{url}'");
+            .with_context(|| format!("Échec de la récupération de '{url}'"))?;
+        println!("✓ '{url}' récupéré");
         let list = serde_yaml::from_str::<Vec<ProviderModels>>(&content)
-            .with_context(|| "Failed to parse models.yaml")?;
+            .with_context(|| "Échec de l’analyse de models.yaml")?;
         let models_override = ModelsOverride {
             version: env!("CARGO_PKG_VERSION").to_string(),
             list,
         };
         let models_override_data =
-            serde_yaml::to_string(&models_override).with_context(|| "Failed to serde {}")?;
+            serde_yaml::to_string(&models_override).with_context(|| "Échec de la sérialisation {}")?;
 
         let model_override_path = Self::models_override_file();
         ensure_parent_exists(&model_override_path)?;
         std::fs::write(&model_override_path, models_override_data)
-            .with_context(|| format!("Failed to write to '{}'", model_override_path.display()))?;
-        println!("✓ Updated '{}'", model_override_path.display());
+            .with_context(|| format!("Échec de l’écriture dans '{}'", model_override_path.display()))?;
+        println!("✓ '{}' mis à jour", model_override_path.display());
         Ok(())
     }
 
@@ -1892,14 +1892,14 @@ impl Config {
         let model_override_path = Self::models_override_file();
         let err = || {
             format!(
-                "Failed to load models at '{}'",
+                "Échec du chargement des modèles depuis '{}'",
                 model_override_path.display()
             )
         };
         let content = read_to_string(&model_override_path).with_context(err)?;
         let models_override: ModelsOverride = serde_yaml::from_str(&content).with_context(err)?;
         if models_override.version != env!("CARGO_PKG_VERSION") {
-            bail!("Incompatible version")
+            bail!("Version incompatible")
         }
         Ok(models_override.list)
     }
@@ -1915,13 +1915,13 @@ impl Config {
             let theme_path = Self::local_path(&theme_filename);
             if theme_path.exists() {
                 let theme = ThemeSet::get_theme(&theme_path)
-                    .with_context(|| format!("Invalid theme at '{}'", theme_path.display()))?;
+                    .with_context(|| format!("Thème invalide dans '{}'", theme_path.display()))?;
                 Some(theme)
             } else {
                 let theme = if self.light_theme() {
-                    decode_bin(LIGHT_THEME).context("Invalid builtin light theme")?
+                    decode_bin(LIGHT_THEME).context("Thème clair intégré invalide")?
                 } else {
-                    decode_bin(DARK_THEME).context("Invalid builtin dark theme")?
+                    decode_bin(DARK_THEME).context("Thème sombre intégré invalide")?
                 };
                 Some(theme)
             }
@@ -2121,10 +2121,10 @@ impl Config {
             None => String::new(),
         };
         let output = format!(
-            "# CHAT: {summary} [{now}]{scope}\n{raw_input}\n--------\n{tool_calls}{output}\n--------\n\n",
+            "# CHAT : {summary} [{now}]{scope}\n{raw_input}\n--------\n{tool_calls}{output}\n--------\n\n",
         );
         file.write_all(output.as_bytes())
-            .with_context(|| "Failed to save message")
+            .with_context(|| "Échec de l’enregistrement du message")
     }
 
     fn init_agent_shared_variables(&mut self) -> Result<()> {
@@ -2195,11 +2195,11 @@ impl Config {
             .create(true)
             .append(true)
             .open(&path)
-            .with_context(|| format!("Failed to create/append {}", path.display()))
+            .with_context(|| format!("Échec de la création/ajout de {}", path.display()))
     }
 
     fn load_from_file(config_path: &Path) -> Result<Self> {
-        let err = || format!("Failed to load config at '{}'", config_path.display());
+        let err = || format!("Échec du chargement de la configuration à '{}'", config_path.display());
         let content = read_to_string(config_path).with_context(err)?;
         let config: Self = serde_yaml::from_str(&content)
             .map_err(|err| {
@@ -2209,9 +2209,9 @@ impl Config {
                     err_msg
                         .split_once(" at line")
                         .map(|(v, _)| {
-                            format!("{v} (Sorry for being unable to provide an exact location)")
+                            format!("{v} (impossible de fournir un emplacement exact)")
                         })
-                        .unwrap_or_else(|| "clients: invalid value".into())
+                        .unwrap_or_else(|| "clients : valeur invalide".into())
                 } else {
                     err_msg
                 };
@@ -2241,7 +2241,7 @@ impl Config {
             "clients": vec![client],
         });
         let config =
-            serde_json::from_value(config).with_context(|| "Failed to load config from env")?;
+            serde_json::from_value(config).with_context(|| "Échec du chargement de la configuration depuis l’environnement")?;
         Ok(config)
     }
 
@@ -2390,7 +2390,7 @@ impl Config {
         if model_id.is_empty() {
             let models = list_models(self, ModelType::Chat);
             if models.is_empty() {
-                bail!("No available model");
+                bail!("Aucun modèle disponible");
             }
             model_id = models[0].id()
         };
@@ -2471,7 +2471,7 @@ pub async fn macro_execute(
     }
     let variables = macro_value
         .resolve_variables(&new_args)
-        .map_err(|err| anyhow!("{err}. Usage: {}", macro_value.usage(name)))?;
+        .map_err(|err| anyhow!("{err}. Utilisation : {}", macro_value.usage(name)))?;
     let role = config.read().extract_role();
     let mut config = config.read().clone();
     config.temperature = role.temperature();
@@ -2517,7 +2517,7 @@ impl Macro {
                     .or_else(|| variable.default.clone())
             };
             let value =
-                value.ok_or_else(|| anyhow!("Missing value for variable '{}'", variable.name))?;
+                value.ok_or_else(|| anyhow!("Valeur manquante pour la variable '{}'", variable.name))?;
             output.insert(variable.name.clone(), value);
         }
         Ok(output)
@@ -2622,28 +2622,28 @@ impl AssertState {
 }
 
 async fn create_config_file(config_path: &Path) -> Result<()> {
-    let ans = Confirm::new("No config file, create a new one?")
+    let ans = Confirm::new("Aucun fichier de configuration, en créer un nouveau ?")
         .with_default(true)
         .prompt()?;
     if !ans {
         process::exit(0);
     }
 
-    let client = Select::new("API Provider (required):", list_client_types()).prompt()?;
+    let client = Select::new("Fournisseur d’API (obligatoire) :", list_client_types()).prompt()?;
 
     let mut config = serde_json::json!({});
     let (model, clients_config) = create_client_config(client).await?;
     config["model"] = model.into();
     config[CLIENTS_FIELD] = clients_config;
 
-    let config_data = serde_yaml::to_string(&config).with_context(|| "Failed to create config")?;
+    let config_data = serde_yaml::to_string(&config).with_context(|| "Échec de la création de la configuration")?;
     let config_data = format!(
         "# see https://github.com/sigoden/aichat/blob/main/config.example.yaml\n\n{config_data}"
     );
 
     ensure_parent_exists(config_path)?;
     std::fs::write(config_path, config_data)
-        .with_context(|| format!("Failed to write to '{}'", config_path.display()))?;
+        .with_context(|| format!("Échec de l’écriture dans '{}'", config_path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::prelude::PermissionsExt;
@@ -2651,7 +2651,7 @@ async fn create_config_file(config_path: &Path) -> Result<()> {
         std::fs::set_permissions(config_path, perms)?;
     }
 
-    println!("✓ Saved the config file to '{}'.\n", config_path.display());
+    println!("✓ Fichier de configuration enregistré dans '{}'.\n", config_path.display());
 
     Ok(())
 }
@@ -2662,11 +2662,11 @@ pub(crate) fn ensure_parent_exists(path: &Path) -> Result<()> {
     }
     let parent = path
         .parent()
-        .ok_or_else(|| anyhow!("Failed to write to '{}', No parent path", path.display()))?;
+        .ok_or_else(|| anyhow!("Échec de l’écriture dans '{}', aucun chemin parent", path.display()))?;
     if !parent.exists() {
         create_dir_all(parent).with_context(|| {
             format!(
-                "Failed to write to '{}', Cannot create parent directory",
+                "Échec de l’écriture dans '{}', impossible de créer le dossier parent",
                 path.display()
             )
         })?;
@@ -2692,7 +2692,7 @@ where
     } else {
         let value = match value.parse() {
             Ok(value) => value,
-            Err(_) => bail!("Invalid value '{}'", value),
+            Err(_) => bail!("Valeur invalide '{}'", value),
         };
         Some(value)
     };
@@ -2726,7 +2726,7 @@ where
 {
     let mut rag = match config.read().rag.clone() {
         Some(v) => v.as_ref().clone(),
-        None => bail!("No RAG"),
+        None => bail!("Aucun RAG"),
     };
     f(&mut rag)?;
     config.write().rag = Some(Arc::new(rag));

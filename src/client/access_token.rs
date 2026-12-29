@@ -12,7 +12,7 @@ pub fn get_access_token(client_name: &str) -> Result<String> {
         .read()
         .get(client_name)
         .map(|(token, _)| token.clone())
-        .ok_or_else(|| anyhow!("Invalid access token"))
+        .ok_or_else(|| anyhow!("Jeton d’accès invalide"))
 }
 
 pub fn is_valid_access_token(client_name: &str) -> bool {

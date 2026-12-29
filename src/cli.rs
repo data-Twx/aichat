@@ -4,84 +4,98 @@ use is_terminal::IsTerminal;
 use std::io::{stdin, Read};
 
 #[derive(Parser, Debug)]
-#[command(author, version, about, long_about = None)]
+#[command(
+    author,
+    version,
+    about,
+    long_about = None,
+    disable_help_flag = true,
+    disable_version_flag = true,
+    help_template = "{about-with-newline}\nUtilisation : {usage}\n\nArguments :\n{positionals}\n\nOptions :\n{options}\n"
+)]
 pub struct Cli {
-    /// Select a LLM model
+    /// Afficher l’aide
+    #[clap(short = 'h', long, action = clap::ArgAction::Help)]
+    help: Option<bool>,
+    /// Afficher la version
+    #[clap(short = 'V', long, action = clap::ArgAction::Version)]
+    version: Option<bool>,
+    /// Sélectionner un modèle LLM
     #[clap(short, long)]
     pub model: Option<String>,
-    /// Use the system prompt
+    /// Utiliser la consigne système
     #[clap(long)]
     pub prompt: Option<String>,
-    /// Select a role
+    /// Sélectionner un rôle
     #[clap(short, long)]
     pub role: Option<String>,
-    /// Start or join a session
+    /// Démarrer ou rejoindre une session
     #[clap(short = 's', long)]
     pub session: Option<Option<String>>,
-    /// Ensure the session is empty
+    /// Garantir que la session est vide
     #[clap(long)]
     pub empty_session: bool,
-    /// Ensure the new conversation is saved to the session
+    /// Garantir que la nouvelle conversation est enregistrée dans la session
     #[clap(long)]
     pub save_session: bool,
-    /// Start a agent
+    /// Démarrer un agent
     #[clap(short = 'a', long)]
     pub agent: Option<String>,
-    /// Set agent variables
+    /// Définir les variables de l’agent
     #[clap(long, value_names = ["NAME", "VALUE"], num_args = 2)]
     pub agent_variable: Vec<String>,
-    /// Start a RAG
+    /// Démarrer un RAG
     #[clap(long)]
     pub rag: Option<String>,
-    /// Rebuild the RAG to sync document changes
+    /// Reconstruire le RAG pour synchroniser les changements de documents
     #[clap(long)]
     pub rebuild_rag: bool,
-    /// Execute a macro
+    /// Exécuter une macro
     #[clap(long = "macro", value_name = "MACRO")]
     pub macro_name: Option<String>,
-    /// Serve the LLM API and WebAPP
+    /// Servir l’API LLM et l’application web
     #[clap(long, value_name = "ADDRESS")]
     pub serve: Option<Option<String>>,
-    /// Execute commands in natural language
+    /// Exécuter des commandes en langage naturel
     #[clap(short = 'e', long)]
     pub execute: bool,
-    /// Output code only
+    /// N’afficher que le code
     #[clap(short = 'c', long)]
     pub code: bool,
-    /// Include files, directories, or URLs
+    /// Inclure des fichiers, dossiers ou URL
     #[clap(short = 'f', long, value_name = "FILE")]
     pub file: Vec<String>,
-    /// Turn off stream mode
+    /// Désactiver le mode flux
     #[clap(short = 'S', long)]
     pub no_stream: bool,
-    /// Display the message without sending it
+    /// Afficher le message sans l’envoyer
     #[clap(long)]
     pub dry_run: bool,
-    /// Display information
+    /// Afficher les informations
     #[clap(long)]
     pub info: bool,
-    /// Sync models updates
+    /// Synchroniser les mises à jour des modèles
     #[clap(long)]
     pub sync_models: bool,
-    /// List all available chat models
+    /// Lister tous les modèles de chat disponibles
     #[clap(long)]
     pub list_models: bool,
-    /// List all roles
+    /// Lister tous les rôles
     #[clap(long)]
     pub list_roles: bool,
-    /// List all sessions
+    /// Lister toutes les sessions
     #[clap(long)]
     pub list_sessions: bool,
-    /// List all agents
+    /// Lister tous les agents
     #[clap(long)]
     pub list_agents: bool,
-    /// List all RAGs
+    /// Lister tous les RAG
     #[clap(long)]
     pub list_rags: bool,
-    /// List all macros
+    /// Lister toutes les macros
     #[clap(long)]
     pub list_macros: bool,
-    /// Input text
+    /// Texte d’entrée
     #[clap(trailing_var_arg = true)]
     text: Vec<String>,
 }
@@ -92,7 +106,7 @@ impl Cli {
         if !stdin().is_terminal() {
             let _ = stdin()
                 .read_to_string(&mut stdin_text)
-                .context("Invalid stdin pipe")?;
+                .context("Tube stdin invalide")?;
         };
         match self.text.is_empty() {
             true => {

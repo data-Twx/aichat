@@ -93,7 +93,7 @@ impl Role {
 
     pub fn builtin(name: &str) -> Result<Self> {
         let content = RolesAsset::get(&format!("{name}.md"))
-            .ok_or_else(|| anyhow!("Unknown role `{name}`"))?;
+            .ok_or_else(|| anyhow!("Rôle inconnu `{name}`"))?;
         let content = unsafe { std::str::from_utf8_unchecked(&content.data) };
         Ok(Role::new(name, content))
     }
@@ -143,14 +143,14 @@ impl Role {
         let content = self.export();
         std::fs::write(role_path, content).with_context(|| {
             format!(
-                "Failed to write role {} to {}",
+                "Échec de l’écriture du rôle {} dans {}",
                 self.name,
                 role_path.display()
             )
         })?;
 
         if is_repl {
-            println!("✓ Saved role to '{}'.", role_path.display());
+            println!("✓ Rôle enregistré dans '{}'.", role_path.display());
         }
 
         if role_name != self.name {

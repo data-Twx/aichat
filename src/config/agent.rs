@@ -38,7 +38,7 @@ impl Agent {
         let functions_dir = Config::agent_functions_dir(name);
         let definition_file_path = functions_dir.join("index.yaml");
         if !definition_file_path.exists() {
-            bail!("Unknown agent `{name}`");
+            bail!("Agent inconnu `{name}`");
         }
         let functions_file_path = functions_dir.join("functions.json");
         let rag_path = Config::agent_rag_file(name, DEFAULT_AGENT_NAME);
@@ -79,7 +79,7 @@ impl Agent {
         } else if !definition.documents.is_empty() && !config.read().info_flag {
             let mut ans = false;
             if *IS_STDOUT_TERMINAL {
-                ans = Confirm::new("The agent has the documents, init RAG?")
+                ans = Confirm::new("L’agent possède des documents, initialiser le RAG ?")
                     .with_default(true)
                     .prompt()?;
             }
@@ -90,7 +90,7 @@ impl Agent {
                         document_paths.push(path.to_string());
                     } else {
                         let new_path = safe_join_path(&functions_dir, path)
-                            .ok_or_else(|| anyhow!("Invalid document path: '{path}'"))?;
+                            .ok_or_else(|| anyhow!("Chemin de document invalide : '{path}'"))?;
                         document_paths.push(new_path.display().to_string())
                     }
                 }
@@ -145,7 +145,7 @@ impl Agent {
                     }
                     if *IS_STDOUT_TERMINAL {
                         if !printed {
-                            println!("⚙ Init agent variables...");
+                            println!("⚙ Initialisation des variables de l’agent...");
                             printed = true;
                         }
                         let value = Text::new(&format!(
@@ -154,7 +154,7 @@ impl Agent {
                         ))
                         .with_validator(|input: &str| {
                             if input.trim().is_empty() {
-                                Ok(Validation::Invalid("This field is required".into()))
+                                Ok(Validation::Invalid("Ce champ est obligatoire".into()))
                             } else {
                                 Ok(Validation::Valid)
                             }
@@ -319,7 +319,7 @@ impl Agent {
         )?;
         match value {
             Some(v) => Ok(v),
-            _ => bail!("No return value from '_instructions' function"),
+            _ => bail!("Aucune valeur retournée par la fonction '_instructions'"),
         }
     }
 }
@@ -395,9 +395,9 @@ impl AgentConfig {
 
     pub fn load(path: &Path) -> Result<Self> {
         let contents = read_to_string(path)
-            .with_context(|| format!("Failed to read agent config file at '{}'", path.display()))?;
+            .with_context(|| format!("Échec de la lecture du fichier de configuration de l’agent à '{}'", path.display()))?;
         let config: Self = serde_yaml::from_str(&contents)
-            .with_context(|| format!("Failed to load agent config at '{}'", path.display()))?;
+            .with_context(|| format!("Échec du chargement de la configuration de l’agent à '{}'", path.display()))?;
         Ok(config)
     }
 
@@ -452,9 +452,9 @@ pub struct AgentDefinition {
 impl AgentDefinition {
     pub fn load(path: &Path) -> Result<Self> {
         let contents = read_to_string(path)
-            .with_context(|| format!("Failed to read agent index file at '{}'", path.display()))?;
+            .with_context(|| format!("Échec de la lecture du fichier d’index des agents à '{}'", path.display()))?;
         let definition: Self = serde_yaml::from_str(&contents)
-            .with_context(|| format!("Failed to load agent index at '{}'", path.display()))?;
+            .with_context(|| format!("Échec du chargement de l’index des agents à '{}'", path.display()))?;
         Ok(definition)
     }
 
@@ -550,7 +550,7 @@ pub fn complete_agent_variables(agent_name: &str) -> Vec<(String, Option<String>
         .iter()
         .map(|v| {
             let description = match &v.default {
-                Some(default) => format!("{} [default: {default}]", v.description),
+                Some(default) => format!("{} [défaut : {default}]", v.description),
                 None => v.description.clone(),
             };
             (format!("{}=", v.name), Some(description))

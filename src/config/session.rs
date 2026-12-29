@@ -79,9 +79,9 @@ impl Session {
 
     pub fn load(config: &Config, name: &str, path: &Path) -> Result<Self> {
         let content = read_to_string(path)
-            .with_context(|| format!("Failed to load session {} at {}", name, path.display()))?;
+            .with_context(|| format!("Échec du chargement de la session {} à {}", name, path.display()))?;
         let mut session: Self =
-            serde_yaml::from_str(&content).with_context(|| format!("Invalid session {name}"))?;
+            serde_yaml::from_str(&content).with_context(|| format!("Session invalide {name}"))?;
 
         session.model = Model::retrieve_model(config, &session.model_id, ModelType::Chat)?;
 
@@ -171,7 +171,7 @@ impl Session {
         data["messages"] = json!(self.messages);
 
         let output = serde_yaml::to_string(&data)
-            .with_context(|| format!("Unable to show info about session '{}'", &self.name))?;
+            .with_context(|| format!("Impossible d’afficher les informations de la session '{}'", &self.name))?;
         Ok(output)
     }
 
@@ -395,18 +395,18 @@ impl Session {
                 if !is_repl {
                     return Ok(());
                 }
-                let ans = Confirm::new("Save session?").with_default(false).prompt()?;
+                let ans = Confirm::new("Enregistrer la session ?").with_default(false).prompt()?;
                 if !ans {
                     return Ok(());
                 }
                 if session_name == TEMP_SESSION_NAME {
-                    session_name = Text::new("Session name:")
+                    session_name = Text::new("Nom de la session :")
                         .with_validator(|input: &str| {
                             let input = input.trim();
                             if input.is_empty() {
-                                Ok(Validation::Invalid("This name is required".into()))
+                                Ok(Validation::Invalid("Ce nom est obligatoire".into()))
                             } else if input == TEMP_SESSION_NAME {
-                                Ok(Validation::Invalid("This name is reserved".into()))
+                                Ok(Validation::Invalid("Ce nom est réservé".into()))
                             } else {
                                 Ok(Validation::Valid)
                             }
@@ -416,7 +416,7 @@ impl Session {
             } else if save_session == Some(true) && session_name == TEMP_SESSION_NAME {
                 session_dir = session_dir.join("_");
                 ensure_parent_exists(&session_dir).with_context(|| {
-                    format!("Failed to create directory '{}'", session_dir.display())
+                    format!("Échec de la création du dossier '{}'", session_dir.display())
                 })?;
 
                 let now = chrono::Local::now();
@@ -437,17 +437,17 @@ impl Session {
         self.path = Some(session_path.display().to_string());
 
         let content = serde_yaml::to_string(&self)
-            .with_context(|| format!("Failed to serde session '{}'", self.name))?;
+            .with_context(|| format!("Échec de la sérialisation de la session '{}'", self.name))?;
         write(session_path, content).with_context(|| {
             format!(
-                "Failed to write session '{}' to '{}'",
+                "Échec de l’écriture de la session '{}' dans '{}'",
                 self.name,
                 session_path.display()
             )
         })?;
 
         if is_repl {
-            println!("✓ Saved the session to '{}'.", session_path.display());
+            println!("✓ Session enregistrée dans '{}'.", session_path.display());
         }
 
         if self.name() != session_name {
@@ -461,7 +461,7 @@ impl Session {
 
     pub fn guard_empty(&self) -> Result<()> {
         if !self.is_empty() {
-            bail!("Cannot perform this operation because the session has messages, please `.empty session` first.");
+            bail!("Impossible d’effectuer cette opération car la session contient des messages ; exécutez d’abord `.empty session`.");
         }
         Ok(())
     }
@@ -519,7 +519,7 @@ impl Session {
 
     pub fn echo_messages(&self, input: &Input) -> String {
         let messages = self.build_messages(input);
-        serde_yaml::to_string(&messages).unwrap_or_else(|_| "Unable to echo message".into())
+        serde_yaml::to_string(&messages).unwrap_or_else(|_| "Impossible d’afficher le message".into())
     }
 
     pub fn build_messages(&self, input: &Input) -> Vec<Message> {

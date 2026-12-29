@@ -95,7 +95,7 @@ pub async fn claude_chat_completions_streaming(
                         if !function_name.is_empty() {
                             let arguments: Value =
                                 function_arguments.parse().with_context(|| {
-                                    format!("Tool call '{function_name}' have non-JSON arguments '{function_arguments}'")
+                                    format!("L’appel d’outil '{function_name}' a des arguments non JSON '{function_arguments}'")
                                 })?;
                             handler.tool_call(ToolCall::new(
                                 function_name.clone(),
@@ -134,7 +134,7 @@ pub async fn claude_chat_completions_streaming(
                             json!({})
                         } else {
                             function_arguments.parse().with_context(|| {
-                                format!("Tool call '{function_name}' have non-JSON arguments '{function_arguments}'")
+                                format!("L’appel d’outil '{function_name}' a des arguments non JSON '{function_arguments}'")
                             })?
                         };
                         handler.tool_call(ToolCall::new(
@@ -339,7 +339,7 @@ pub fn claude_extract_chat_completions(data: &Value) -> Result<ChatCompletionsOu
     }
 
     if text.is_empty() && tool_calls.is_empty() {
-        bail!("Invalid response data: {data}");
+        bail!("Données de réponse invalides : {data}");
     }
 
     let output = ChatCompletionsOutput {

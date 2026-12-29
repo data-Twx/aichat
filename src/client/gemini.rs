@@ -116,7 +116,7 @@ async fn embeddings(builder: RequestBuilder, _model: &Model) -> Result<Embedding
         catch_error(&data, status.as_u16())?;
     }
     let res_body: EmbeddingsResBody =
-        serde_json::from_value(data).context("Invalid embeddings data")?;
+        serde_json::from_value(data).context("Données d’embeddings invalides")?;
     let output = res_body
         .embeddings
         .into_iter()

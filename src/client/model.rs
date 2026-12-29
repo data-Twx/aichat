@@ -63,7 +63,7 @@ impl Model {
                     if model.model_type() == model_type {
                         return Ok((*model).clone());
                     } else {
-                        bail!("Model '{model_id}' is not a {model_type} model")
+                        bail!("Le modèle '{model_id}' n’est pas un modèle {model_type}")
                     }
                 }
                 if list_client_names(config)
@@ -85,7 +85,7 @@ impl Model {
                 }
             }
         };
-        bail!("Unknown {model_type} model '{model_id}'")
+        bail!("Modèle {model_type} inconnu '{model_id}'")
     }
 
     pub fn id(&self) -> String {
@@ -285,7 +285,7 @@ impl Model {
         let total_tokens = self.total_tokens(messages) + BASIS_TOKENS;
         if let Some(max_input_tokens) = self.data.max_input_tokens {
             if total_tokens >= max_input_tokens {
-                bail!("Exceed max_input_tokens limit")
+                bail!("Limite max_input_tokens dépassée")
             }
         }
         Ok(())

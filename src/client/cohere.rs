@@ -196,7 +196,7 @@ async fn embeddings(builder: RequestBuilder, _model: &Model) -> Result<Embedding
         catch_error(&data, status.as_u16())?;
     }
     let res_body: EmbeddingsResBody =
-        serde_json::from_value(data).context("Invalid embeddings data")?;
+        serde_json::from_value(data).context("Données d’embeddings invalides")?;
     Ok(res_body.embeddings.float)
 }
 
@@ -242,7 +242,7 @@ fn extract_chat_completions(data: &Value) -> Result<ChatCompletionsOutput> {
     }
 
     if text.is_empty() && tool_calls.is_empty() {
-        bail!("Invalid response data: {data}");
+        bail!("Données de réponse invalides : {data}");
     }
     let output = ChatCompletionsOutput {
         text,

@@ -185,7 +185,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         }
         true => {
             if !*IS_STDOUT_TERMINAL {
-                bail!("No TTY for REPL")
+                bail!("Aucun TTY pour le REPL")
             }
             start_interactive(&config).await
         }
@@ -253,14 +253,14 @@ async fn shell_execute(
         .write()
         .after_chat_completion(&input, &eval_str, &[])?;
     if eval_str.is_empty() {
-        bail!("No command generated");
+        bail!("Aucune commande générée");
     }
     if config.read().dry_run {
         config.read().print_markdown(&eval_str)?;
         return Ok(());
     }
     if *IS_STDOUT_TERMINAL {
-        let options = ["execute", "revise", "describe", "copy", "quit"];
+        let options = ["exécuter", "réviser", "décrire", "copier", "quitter"];
         let command = color_text(eval_str.trim(), nu_ansi_term::Color::Rgb(255, 165, 0));
         let first_letter_color = nu_ansi_term::Color::Cyan;
         let prompt_text = options
@@ -283,7 +283,7 @@ async fn shell_execute(
                     process::exit(code);
                 }
                 'r' => {
-                    let revision = Text::new("Enter your revision:").prompt()?;
+                    let revision = Text::new("Saisissez votre révision :").prompt()?;
                     let text = format!("{}\n{revision}", input.text());
                     input.set_text(text);
                     return shell_execute(config, shell, input, abort_signal.clone()).await;
@@ -313,7 +313,7 @@ async fn shell_execute(
                 }
                 'c' => {
                     set_text(&eval_str)?;
-                    println!("{}", dimmed_text("✓ Copied the command."));
+                    println!("{}", dimmed_text("✓ Commande copiée."));
                 }
                 _ => {}
             }
@@ -344,7 +344,7 @@ async fn create_input(
         .await?
     };
     if input.is_empty() {
-        bail!("No input");
+        bail!("Aucune entrée");
     }
     Ok(input)
 }

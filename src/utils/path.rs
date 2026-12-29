@@ -132,7 +132,7 @@ fn parse_glob(path_str: &str) -> Result<(String, Option<Vec<String>>, bool)> {
                     .map(|s| s.to_string())
                     .collect::<Vec<String>>()
             } else {
-                bail!("Invalid path '{path_str}'");
+                bail!("Chemin invalide '{path_str}'");
             }
         } else {
             let extensions_str = &path_str[start + offset..];
@@ -161,7 +161,7 @@ async fn list_files(
 ) -> Result<()> {
     if !entry_path.exists() {
         if bail_non_exist {
-            bail!("Not found '{}'", entry_path.display());
+            bail!("Introuvable : '{}'", entry_path.display());
         } else {
             return Ok(());
         }

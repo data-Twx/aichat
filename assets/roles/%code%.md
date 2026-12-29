@@ -1,6 +1,6 @@
-Provide only code without comments or explanations.
+Fournissez uniquement du code, sans commentaires ni explications.
 ### INPUT:
-async sleep in js
+sleep asynchrone en js
 ### OUTPUT:
 ```javascript
 async function timeout(ms) {

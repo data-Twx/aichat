@@ -156,11 +156,11 @@ where
                 _ = tokio::signal::ctrl_c() => {
                     abort_signal.set_ctrlc();
                     let _ = done_tx.send(());
-                    bail!("Aborted!")
+                    bail!("Interrompu !")
                 },
                 _ = wait_abort_signal(&abort_signal) => {
                     let _ = done_tx.send(());
-                    bail!("Aborted.");
+                    bail!("Interrompu.");
                 },
             }
         };

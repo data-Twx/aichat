@@ -175,7 +175,7 @@ impl Server {
             self.arena_page()
         } else {
             status = StatusCode::NOT_FOUND;
-            Err(anyhow!("Not Found"))
+            Err(anyhow!("Introuvable"))
         };
         let mut res = match res {
             Ok(res) => {
@@ -236,11 +236,11 @@ impl Server {
     async fn search_rag(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
         let req_body = req.collect().await?.to_bytes();
         let req_body: Value = serde_json::from_slice(&req_body)
-            .map_err(|err| anyhow!("Invalid request json, {err}"))?;
+            .map_err(|err| anyhow!("JSON de requête invalide, {err}"))?;
 
         debug!("search rag request: {req_body}");
         let SearchRagReqBody { name, input } = serde_json::from_value(req_body)
-            .map_err(|err| anyhow!("Invalid request body, {err}"))?;
+            .map_err(|err| anyhow!("Corps de requête invalide, {err}"))?;
 
         let config = Arc::new(RwLock::new(self.config.clone()));
 
@@ -261,11 +261,11 @@ impl Server {
     async fn chat_completions(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
         let req_body = req.collect().await?.to_bytes();
         let req_body: Value = serde_json::from_slice(&req_body)
-            .map_err(|err| anyhow!("Invalid request json, {err}"))?;
+            .map_err(|err| anyhow!("JSON de requête invalide, {err}"))?;
 
         debug!("chat completions request: {req_body}");
         let req_body = serde_json::from_value(req_body)
-            .map_err(|err| anyhow!("Invalid request body, {err}"))?;
+            .map_err(|err| anyhow!("Corps de requête invalide, {err}"))?;
 
         let ChatCompletionsReqBody {
             model,
@@ -278,9 +278,9 @@ impl Server {
         } = req_body;
 
         let mut messages =
-            parse_messages(messages).map_err(|err| anyhow!("Invalid request body, {err}"))?;
+            parse_messages(messages).map_err(|err| anyhow!("Corps de requête invalide, {err}"))?;
 
-        let functions = parse_tools(tools).map_err(|err| anyhow!("Invalid request body, {err}"))?;
+        let functions = parse_tools(tools).map_err(|err| anyhow!("Corps de requête invalide, {err}"))?;
 
         let config = self.config.clone();
 
@@ -470,11 +470,11 @@ impl Server {
     async fn embeddings(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
         let req_body = req.collect().await?.to_bytes();
         let req_body: Value = serde_json::from_slice(&req_body)
-            .map_err(|err| anyhow!("Invalid request json, {err}"))?;
+            .map_err(|err| anyhow!("JSON de requête invalide, {err}"))?;
 
         debug!("embeddings request: {req_body}");
         let req_body = serde_json::from_value(req_body)
-            .map_err(|err| anyhow!("Invalid request body, {err}"))?;
+            .map_err(|err| anyhow!("Corps de requête invalide, {err}"))?;
 
         let EmbeddingsReqBody {
             input,
@@ -526,11 +526,11 @@ impl Server {
     async fn rerank(&self, req: hyper::Request<Incoming>) -> Result<AppResponse> {
         let req_body = req.collect().await?.to_bytes();
         let req_body: Value = serde_json::from_slice(&req_body)
-            .map_err(|err| anyhow!("Invalid request json, {err}"))?;
+            .map_err(|err| anyhow!("JSON de requête invalide, {err}"))?;
 
         debug!("rerank request: {req_body}");
         let req_body = serde_json::from_value(req_body)
-            .map_err(|err| anyhow!("Invalid request body, {err}"))?;
+            .map_err(|err| anyhow!("Corps de requête invalide, {err}"))?;
 
         let RerankReqBody {
             model: reranker_model_id,
@@ -626,7 +626,7 @@ enum ResEvent {
 async fn shutdown_signal() {
     tokio::signal::ctrl_c()
         .await
-        .expect("Failed to install CTRL+C signal handler")
+        .expect("Échec de l’installation du gestionnaire de signal CTRL+C")
 }
 
 fn generate_completion_id() -> String {
@@ -817,7 +817,7 @@ fn parse_messages(message: Vec<Value>) -> Result<Vec<Message>> {
     let mut output = vec![];
     let mut tool_results = None;
     for (i, message) in message.into_iter().enumerate() {
-        let err = || anyhow!("Failed to parse '.messages[{i}]'");
+        let err = || anyhow!("Échec de l’analyse de '.messages[{i}]'");
         let role = message["role"].as_str().ok_or_else(err)?;
         let content = match message.get("content") {
             Some(value) => {
@@ -907,7 +907,7 @@ fn parse_messages(message: Vec<Value>) -> Result<Vec<Message>> {
     }
 
     if tool_results.is_some() {
-        bail!("Invalid messages");
+        bail!("Messages invalides");
     }
 
     Ok(output)
@@ -928,7 +928,7 @@ fn parse_tools(tools: Option<Vec<Value>>) -> Result<Option<Vec<FunctionDeclarati
         ) {
             functions.push(function);
         } else {
-            bail!("Failed to parse '.tools[{i}]'")
+            bail!("Échec de l’analyse de '.tools[{i}]'")
         }
     }
     Ok(Some(functions))

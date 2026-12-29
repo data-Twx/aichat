@@ -33,37 +33,37 @@ const MENU_NAME: &str = "completion_menu";
 
 static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
     [
-        ReplCommand::new(".help", "Show this help guide", AssertState::pass()),
-        ReplCommand::new(".info", "Show system info", AssertState::pass()),
+        ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
+        ReplCommand::new(".info", "Afficher les informations système", AssertState::pass()),
         ReplCommand::new(
             ".edit config",
-            "Modify configuration file",
+            "Modifier le fichier de configuration",
             AssertState::False(StateFlags::AGENT),
         ),
-        ReplCommand::new(".model", "Switch LLM model", AssertState::pass()),
+        ReplCommand::new(".model", "Changer de modèle LLM", AssertState::pass()),
         ReplCommand::new(
             ".prompt",
-            "Set a temporary role using a prompt",
+            "Définir un rôle temporaire avec une consigne",
             AssertState::False(StateFlags::SESSION | StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".role",
-            "Create or switch to a role",
+            "Créer ou basculer vers un rôle",
             AssertState::False(StateFlags::SESSION | StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".info role",
-            "Show role info",
+            "Afficher les informations du rôle",
             AssertState::True(StateFlags::ROLE),
         ),
         ReplCommand::new(
             ".edit role",
-            "Modify current role",
+            "Modifier le rôle actif",
             AssertState::TrueFalse(StateFlags::ROLE, StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".save role",
-            "Save current role to file",
+            "Enregistrer le rôle actif dans un fichier",
             AssertState::TrueFalse(
                 StateFlags::ROLE,
                 StateFlags::SESSION_EMPTY | StateFlags::SESSION,
@@ -71,119 +71,119 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
         ),
         ReplCommand::new(
             ".exit role",
-            "Exit active role",
+            "Quitter le rôle actif",
             AssertState::TrueFalse(StateFlags::ROLE, StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".session",
-            "Start or switch to a session",
+            "Démarrer ou basculer vers une session",
             AssertState::False(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".empty session",
-            "Clear session messages",
+            "Vider les messages de la session",
             AssertState::True(StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".compress session",
-            "Compress session messages",
+            "Compresser les messages de la session",
             AssertState::True(StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".info session",
-            "Show session info",
+            "Afficher les informations de la session",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".edit session",
-            "Modify current session",
+            "Modifier la session active",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".save session",
-            "Save current session to file",
+            "Enregistrer la session active dans un fichier",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
         ReplCommand::new(
             ".exit session",
-            "Exit active session",
+            "Quitter la session active",
             AssertState::True(StateFlags::SESSION_EMPTY | StateFlags::SESSION),
         ),
-        ReplCommand::new(".agent", "Use an agent", AssertState::bare()),
+        ReplCommand::new(".agent", "Utiliser un agent", AssertState::bare()),
         ReplCommand::new(
             ".starter",
-            "Use a conversation starter",
+            "Utiliser une amorce de conversation",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".edit agent-config",
-            "Modify agent configuration file",
+            "Modifier le fichier de configuration de l’agent",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".info agent",
-            "Show agent info",
+            "Afficher les informations de l’agent",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".exit agent",
-            "Leave agent",
+            "Quitter l’agent",
             AssertState::True(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".rag",
-            "Initialize or access RAG",
+            "Initialiser ou accéder à un RAG",
             AssertState::False(StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".edit rag-docs",
-            "Add or remove documents from an existing RAG",
+            "Ajouter ou retirer des documents d’un RAG existant",
             AssertState::TrueFalse(StateFlags::RAG, StateFlags::AGENT),
         ),
         ReplCommand::new(
             ".rebuild rag",
-            "Rebuild RAG for document changes",
+            "Reconstruire le RAG après modification des documents",
             AssertState::True(StateFlags::RAG),
         ),
         ReplCommand::new(
             ".sources rag",
-            "Show citation sources used in last query",
+            "Afficher les sources citées dans la dernière requête",
             AssertState::True(StateFlags::RAG),
         ),
         ReplCommand::new(
             ".info rag",
-            "Show RAG info",
+            "Afficher les informations du RAG",
             AssertState::True(StateFlags::RAG),
         ),
         ReplCommand::new(
             ".exit rag",
-            "Leave RAG",
+            "Quitter le RAG",
             AssertState::TrueFalse(StateFlags::RAG, StateFlags::AGENT),
         ),
-        ReplCommand::new(".macro", "Execute a macro", AssertState::pass()),
+        ReplCommand::new(".macro", "Exécuter une macro", AssertState::pass()),
         ReplCommand::new(
             ".file",
-            "Include files, directories, URLs or commands",
+            "Inclure des fichiers, dossiers, URL ou commandes",
             AssertState::pass(),
         ),
         ReplCommand::new(
             ".continue",
-            "Continue previous response",
+            "Poursuivre la réponse précédente",
             AssertState::pass(),
         ),
         ReplCommand::new(
             ".regenerate",
-            "Regenerate last response",
+            "Régénérer la dernière réponse",
             AssertState::pass(),
         ),
-        ReplCommand::new(".copy", "Copy last response", AssertState::pass()),
-        ReplCommand::new(".set", "Modify runtime settings", AssertState::pass()),
+        ReplCommand::new(".copy", "Copier la dernière réponse", AssertState::pass()),
+        ReplCommand::new(".set", "Modifier les réglages d’exécution", AssertState::pass()),
         ReplCommand::new(
             ".delete",
-            "Delete roles, sessions, RAGs, or agents",
+            "Supprimer des rôles, sessions, RAG ou agents",
             AssertState::pass(),
         ),
-        ReplCommand::new(".exit", "Exit REPL", AssertState::pass()),
+        ReplCommand::new(".exit", "Quitter le REPL", AssertState::pass()),
     ]
 });
 static COMMAND_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\.\S*)\s*").unwrap());
@@ -217,8 +217,8 @@ impl Repl {
             .assert(self.config.read().state())
         {
             print!(
-                r#"Welcome to {} {}
-Type ".help" for additional help.
+                r#"Bienvenue dans {} {}
+Tapez ".help" pour plus d’aide.
 "#,
                 env!("CARGO_CRATE_NAME"),
                 env!("CARGO_PKG_VERSION"),
@@ -247,7 +247,7 @@ Type ".help" for additional help.
                 }
                 Ok(Signal::CtrlC) => {
                     self.abort_signal.set_ctrlc();
-                    println!("(To exit, press Ctrl+D or enter \".exit\")\n");
+                    println!("(Pour quitter, appuyez sur Ctrl+D ou saisissez \".exit\")\n");
                 }
                 Ok(Signal::CtrlD) => {
                     self.abort_signal.set_ctrld();
@@ -413,13 +413,13 @@ pub async fn run_repl_command(
                 Some(name) => {
                     config.write().set_model(name)?;
                 }
-                None => println!("Usage: .model <name>"),
+                None => println!("Utilisation : .model <nom>"),
             },
             ".prompt" => match args {
                 Some(text) => {
                     config.write().use_prompt(text)?;
                 }
-                None => println!("Usage: .prompt <text>..."),
+                None => println!("Utilisation : .prompt <texte>..."),
             },
             ".role" => match args {
                 Some(args) => match args.split_once(['\n', ' ']) {
@@ -437,9 +437,9 @@ pub async fn run_repl_command(
                     }
                 },
                 None => println!(
-                    r#"Usage:
-    .role <name>                    # If the role exists, switch to it; otherwise, create a new role
-    .role <name> [text]...          # Temporarily switch to the role, send the text, and switch back"#
+                    r#"Utilisation :
+    .role <nom>                     # Si le rôle existe, bascule vers lui ; sinon, en crée un nouveau
+    .role <nom> [texte]...          # Bascule temporairement vers le rôle, envoie le texte, puis revient"#
                 ),
             },
             ".session" => {
@@ -463,7 +463,7 @@ pub async fn run_repl_command(
                         .map(|(key, value)| (key.to_string(), value.to_string()))
                         .collect();
                     if variables.len() != variable_pairs.len() {
-                        bail!("Some variable values are not key=value pairs");
+                        bail!("Certaines valeurs de variables ne sont pas des paires clé=valeur");
                     }
                     if !variables.is_empty() {
                         config.write().agent_variables = Some(variables);
@@ -475,7 +475,7 @@ pub async fn run_repl_command(
                     ret?;
                 }
                 None => {
-                    println!(r#"Usage: .agent <agent-name> [session-name] [key=value]..."#)
+                    println!(r#"Utilisation : .agent <nom-agent> [nom-session] [clé=valeur]..."#)
                 }
             },
             ".starter" => match args {
@@ -495,7 +495,7 @@ pub async fn run_repl_command(
                             ask(config, abort_signal.clone(), input, true).await?;
                         }
                         None => {
-                            bail!("Invalid starter value");
+                            bail!("Valeur d’amorce invalide");
                         }
                     }
                 }
@@ -512,12 +512,12 @@ pub async fn run_repl_command(
                     config.write().save_session(name)?;
                 }
                 _ => {
-                    println!(r#"Usage: .save <role|session> [name]"#)
+                    println!(r#"Utilisation : .save <role|session> [nom]"#)
                 }
             },
             ".edit" => {
                 if config.read().macro_flag {
-                    bail!("Cannot perform this operation because you are in a macro")
+                    bail!("Impossible d’effectuer cette opération depuis une macro")
                 }
                 match args {
                     Some("config") => {
@@ -536,7 +536,7 @@ pub async fn run_repl_command(
                         config.write().edit_agent_config()?;
                     }
                     _ => {
-                        println!(r#"Usage: .edit <config|role|session|rag-docs|agent-config>"#)
+                        println!(r#"Utilisation : .edit <config|role|session|rag-docs|agent-config>"#)
                     }
                 }
             }
@@ -544,14 +544,14 @@ pub async fn run_repl_command(
                 Some("session") => {
                     abortable_run_with_spinner(
                         Config::compress_session(config),
-                        "Compressing",
+                        "Compression",
                         abort_signal.clone(),
                     )
                     .await?;
-                    println!("✓ Successfully compressed the session.");
+                    println!("✓ Session compressée avec succès.");
                 }
                 _ => {
-                    println!(r#"Usage: .compress session"#)
+                    println!(r#"Utilisation : .compress session"#)
                 }
             },
             ".empty" => match args {
@@ -559,7 +559,7 @@ pub async fn run_repl_command(
                     config.write().empty_session()?;
                 }
                 _ => {
-                    println!(r#"Usage: .empty session"#)
+                    println!(r#"Utilisation : .empty session"#)
                 }
             },
             ".rebuild" => match args {
@@ -567,7 +567,7 @@ pub async fn run_repl_command(
                     Config::rebuild_rag(config, abort_signal.clone()).await?;
                 }
                 _ => {
-                    println!(r#"Usage: .rebuild rag"#)
+                    println!(r#"Utilisation : .rebuild rag"#)
                 }
             },
             ".sources" => match args {
@@ -576,7 +576,7 @@ pub async fn run_repl_command(
                     println!("{output}");
                 }
                 _ => {
-                    println!(r#"Usage: .sources rag"#)
+                    println!(r#"Utilisation : .sources rag"#)
                 }
             },
             ".macro" => match split_first_arg(args) {
@@ -587,7 +587,7 @@ pub async fn run_repl_command(
                         macro_execute(config, name, extra, abort_signal.clone()).await?;
                     }
                 }
-                None => println!("Usage: .macro <name> <text>..."),
+                None => println!("Utilisation : .macro <nom> <texte>..."),
             },
             ".file" => match args {
                 Some(args) => {
@@ -603,15 +603,15 @@ pub async fn run_repl_command(
                     ask(config, abort_signal.clone(), input, true).await?;
                 }
                 None => println!(
-                    r#"Usage: .file <file|dir|url|cmd|loader:resource|%%>... [-- <text>...]
+                    r#"Utilisation : .file <fichier|dossier|url|cmd|chargeur:ressource|%%>... [-- <texte>...]
 
 .file /tmp/file.txt
 .file src/ Cargo.toml -- analyze
-.file https://example.com/file.txt -- summarize
-.file https://example.com/image.png -- recognize text
-.file `git diff` -- Generate git commit message
+.file https://example.com/file.txt -- résumer
+.file https://example.com/image.png -- reconnaître le texte
+.file `git diff` -- Générer un message de commit git
 .file jina:https://example.com
-.file %% -- translate last reply to english"#
+.file %% -- traduire la dernière réponse en anglais"#
                 ),
             },
             ".continue" => {
@@ -625,7 +625,7 @@ pub async fn run_repl_command(
                     .cloned()
                 {
                     Some(v) => v,
-                    None => bail!("Unable to continue the response"),
+                    None => bail!("Impossible de poursuivre la réponse"),
                 };
                 input.set_continue_output(&output);
                 ask(config, abort_signal.clone(), input, true).await?;
@@ -639,7 +639,7 @@ pub async fn run_repl_command(
                     .cloned()
                 {
                     Some(v) => v,
-                    None => bail!("Unable to regenerate the response"),
+                    None => bail!("Impossible de régénérer la réponse"),
                 };
                 input.set_regenerate();
                 ask(config, abort_signal.clone(), input, true).await?;
@@ -649,7 +649,7 @@ pub async fn run_repl_command(
                     Config::update(config, args)?;
                 }
                 _ => {
-                    println!("Usage: .set <key> <value>...")
+                    println!("Utilisation : .set <clé> <valeur>...")
                 }
             },
             ".delete" => match args {
@@ -657,7 +657,7 @@ pub async fn run_repl_command(
                     Config::delete(config, args)?;
                 }
                 _ => {
-                    println!("Usage: .delete <role|session|rag|macro|agent-data>")
+                    println!("Utilisation : .delete <role|session|rag|macro|agent-data>")
                 }
             },
             ".copy" => {
@@ -669,9 +669,9 @@ pub async fn run_repl_command(
                     .map(|v| v.output.clone())
                 {
                     Some(v) => v,
-                    None => bail!("No chat response to copy"),
+                    None => bail!("Aucune réponse de chat à copier"),
                 };
-                set_text(&output).context("Failed to copy the last chat response")?;
+                set_text(&output).context("Échec de la copie de la dernière réponse")?;
             }
             ".exit" => match args {
                 Some("role") => {
@@ -697,7 +697,7 @@ pub async fn run_repl_command(
             },
             ".clear" => match args {
                 Some("messages") => {
-                    bail!("Use '.empty session' instead");
+                    bail!("Utilisez plutôt '.empty session'");
                 }
                 _ => unknown_command()?,
             },
@@ -759,7 +759,7 @@ async fn ask(
 }
 
 fn unknown_command() -> Result<()> {
-    bail!(r#"Unknown command. Type ".help" for additional help."#);
+    bail!(r#"Commande inconnue. Tapez ".help" pour plus d’aide."#);
 }
 
 fn dump_repl_help() {
@@ -771,9 +771,9 @@ fn dump_repl_help() {
     println!(
         r###"{head}
 
-Type ::: to start multi-line editing, type ::: to finish it.
-Press Ctrl+O to open an editor for editing the input buffer.
-Press Ctrl+C to cancel the response, Ctrl+D to exit the REPL."###,
+Tapez ::: pour démarrer l’édition multi-lignes, tapez ::: pour la terminer.
+Appuyez sur Ctrl+O pour ouvrir un éditeur sur le tampon de saisie.
+Appuyez sur Ctrl+C pour annuler la réponse, Ctrl+D pour quitter le REPL."###,
     );
 }
 

@@ -35,7 +35,7 @@ pub async fn load_recursive_url(
     let pages: Vec<Page> = match loaders.get(extension) {
         Some(loader_command) => {
             let contents = run_loader_command(path, extension, loader_command)?;
-            serde_json::from_str(&contents).context(r#"The crawler response is invalid. It should follow the JSON format: `[{"path":"...", "text":"..."}]`."#)?
+            serde_json::from_str(&contents).context(r#"La réponse du collecteur est invalide. Elle doit respecter le format JSON : `[{"path":"...", "text":"..."}]`."#)?
         }
         None => {
             let options = CrawlOptions::preset(path);
@@ -100,7 +100,7 @@ pub fn load_protocol_path(
             let loader_command = loaders.get(protocol)?;
             Some((protocol, loader_command, path))
         })
-        .ok_or_else(|| anyhow!("No document loader for '{}'", path))?;
+        .ok_or_else(|| anyhow!("Aucun chargeur de documents pour '{}'", path))?;
     let contents = run_loader_command(new_path, protocol, loader_command)?;
     let output = if let Ok(list) = serde_json::from_str::<Vec<LoadedDocument>>(&contents) {
         list.into_iter()

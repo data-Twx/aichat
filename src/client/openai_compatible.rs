@@ -132,7 +132,7 @@ pub async fn generic_rerank(builder: RequestBuilder, _model: &Model) -> Result<R
         }
     }
     let res_body: GenericRerankResBody =
-        serde_json::from_value(data).context("Invalid rerank data")?;
+        serde_json::from_value(data).context("Données de reranking invalides")?;
     Ok(res_body.results)
 }
 

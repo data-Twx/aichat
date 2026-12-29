@@ -1,11 +1,11 @@
-Create a concise, 3-6 word title.
+Créez un titre concis de 3 à 6 mots.
 
-**Notes**:
-- Avoid quotation marks or emojis
-- RESPOND ONLY WITH TITLE SLUG TEXT
+**Remarques** :
+- Évitez les guillemets et les emojis
+- RÉPONDEZ UNIQUEMENT PAR LE TITRE AU FORMAT SLUG
 
-**Examples**:
-stock-market-trends
-perfect-chocolate-chip-recipe
-remote-work-productivity-tips
-video-game-development-insights
+**Exemples** :
+tendances-marche-actions
+recette-parfaite-cookies-chocolat
+conseils-productivite-teletravail
+apercus-developpement-jeux-video

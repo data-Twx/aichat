@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="icon" href="data:;base64,iVBORw0KGgo=">
-  <title>AIChat LLM Playground</title>
+  <title>AIChat LLM Playground (français)</title>
   <link rel="stylesheet" href="//unpkg.com/katex@0.16.11/dist/katex.min.css">
   <link rel="stylesheet" href="//unpkg.com/github-markdown-css@5.8.1/github-markdown.css">
   <link rel="stylesheet" href="//unpkg.com/@highlightjs/cdn-assets@11.10.0/styles/github-dark.min.css"
@@ -582,17 +582,17 @@
       <div class="sidebar-header">
         <div class="sidebar-left">
           <div class="title">AIChat</div>
-          <div class="subtitle">All-in-one AI-Powered Chat</div>
+          <div class="subtitle">Chat IA tout-en-un</div>
         </div>
         <div class="sidebar-right">
-          <div class="sidebar-btn new-chat-btn" title="New Chat (Ctrl/Cmd+Shift+O)" @click="handleNewChat">
+          <div class="sidebar-btn new-chat-btn" title="Nouvelle conversation (Ctrl/Cmd+Shift+O)" @click="handleNewChat">
             <svg fill="currentColor" viewBox="0 0 16 16">
               <path d="M8 15A7 7 0 1 1 8 1a7 7 0 0 1 0 14m0 1A8 8 0 1 0 8 0a8 8 0 0 0 0 16" />
               <path
                 d="M8 4a.5.5 0 0 1 .5.5v3h3a.5.5 0 0 1 0 1h-3v3a.5.5 0 0 1-1 0v-3h-3a.5.5 0 0 1 0-1h3v-3A.5.5 0 0 1 8 4" />
             </svg>
           </div>
-          <div class="sidebar-btn list-sessions-btn" title="List Sessions (Ctrl/Cmd+Shift+L)"
+          <div class="sidebar-btn list-sessions-btn" title="Lister les sessions (Ctrl/Cmd+Shift+L)"
             @click="showModal = 'list-sessions'">
             <svg fill="currentColor" viewBox="0 0 16 16">
               <path fill-rule="evenodd"
@@ -622,7 +622,7 @@
         </div>
 
         <div class="control">
-          <label for="role">Role</label>
+          <label for="role">Rôle</label>
           <select id="role" x-model="settings.role" :disabled="sessionMode">
             <template x-for="role in roles">
               <option :value="role.name" :selected="role.name == settings.role" x-text="role.name"></option>
@@ -631,19 +631,19 @@
         </div>
 
         <div class="control">
-          <label for="prompt">System Prompt</label>
+          <label for="prompt">Consigne système</label>
           <textarea id="prompt" x-model="settings.prompt" :disabled="sessionMode"></textarea>
         </div>
 
         <div class="control">
           <label for="max_output_tokens"
             x-text="'Max Output Tokens' + (modelData.max_output_token ? ' [1, ' + modelData.max_output_token + ']' : '')">Max
-            Output Tokens</label>
+            Jetons de sortie</label>
           <input type="number" id="max_output_tokens" x-model.number="settings.max_output_tokens">
         </div>
 
         <div class="control">
-          <label for="temperature">Temperature</label>
+          <label for="temperature">Température</label>
           <input type="number" id="temperature" x-model.number="settings.temperature">
         </div>
 
@@ -707,7 +707,7 @@
                     <template x-for="part in message.content">
                       <template x-if="part.type == 'image_url'">
                         <div class="message-image">
-                          <img :src="part.image_url.url" alt="Image Message Part">
+                          <img :src="part.image_url.url" alt="Partie image du message">
                         </div>
                       </template>
                     </template>
@@ -721,7 +721,7 @@
               <!-- toolbox -->
               <template x-if="index == hoveredMessageIndex">
                 <div class="message-toolbox">
-                  <div class="copy-message-btn" @click="handleCopyMessage(message.content)" title=" Copy">
+                  <div class="copy-message-btn" @click="handleCopyMessage(message.content)" title=" Copier">
                     <svg fill="currentColor" viewBox="0 0 16 16">
                       <path fill-rule="evenodd"
                         d="M4 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1h1v1a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h1v1z" />
@@ -729,7 +729,7 @@
                   </div>
                   <template
                     x-if="index == messages.length - 1 && (message.state == 'succeed' || message.state == 'failed')">
-                    <div class="regenerate-message-btn" @click="handleRegenerateMessage" title="Regenerate">
+                    <div class="regenerate-message-btn" @click="handleRegenerateMessage" title="Régénérer">
                       <svg fill="currentColor" viewBox="0 0 16 16">
                         <path fill-rule="evenodd" d="M8 3a5 5 0 1 0 4.546 2.914.5.5 0 0 1 .908-.417A6 6 0 1 1 8 2z" />
                         <path
@@ -738,7 +738,7 @@
                     </div>
                   </template>
                   <template x-if="message.state == 'succeed' && !!window.speechSynthesis">
-                    <div class="tts-message-btn" @click="handleTTSMessage(message.content)" title="Text to speech">
+                    <div class="tts-message-btn" @click="handleTTSMessage(message.content)" title="Synthèse vocale">
                       <svg fill="currentColor" viewBox="0 0 16 16">
                         <path
                           d="M11.536 14.01A8.47 8.47 0 0 0 14.026 8a8.47 8.47 0 0 0-2.49-6.01l-.708.707A7.48 7.48 0 0 1 13.025 8c0 2.071-.84 3.946-2.197 5.303z" />
@@ -764,11 +764,11 @@
       <div class="input-panel">
         <div class="input-panel-inner">
           <textarea id="chat-input" x-model="input" x-ref="input" @keydown.enter="handleEnterKeyDown"
-            placeholder="Ask Anything" autofocus></textarea>
+            placeholder="Posez votre question" autofocus></textarea>
           <div class="input-image-bar" x-show="images.length > 0">
             <template x-for="(image, index) in images">
               <div class="input-image-item">
-                <img :src="image" alt="Preview image">
+                <img :src="image" alt="Aperçu de l’image">
                 <div class="image-remove-btn" @click="images.splice(index, 1);">
                   <svg fill="currentColor" viewBox="0 0 16 16">
                     <path
@@ -883,8 +883,8 @@
             fetchJSON(MODELS_API).then(models => {
               this.models = models.filter(v => !v.type || v.type === "chat");
             }).catch(err => {
-              toast("No model available");
-              console.error("Failed to load models", err);
+              toast("Aucun modèle disponible");
+              console.error("Échec du chargement des modèles", err);
             }),
             fetchJSON(RAGS_API).then(rags => {
               this.rags.push(...rags);
@@ -1057,7 +1057,7 @@
             window.getSelection().addRange(range);
             document.execCommand('copy');
             window.getSelection().removeAllRanges();
-            toast("Copied Code");
+            toast("Code copié");
           }
         },
 
@@ -1073,7 +1073,7 @@
           $tempTextArea.setSelectionRange(0, 99999); // For mobile devices
           document.execCommand("copy");
           document.body.removeChild($tempTextArea);
-          toast("Copied Message")
+          toast("Message copié")
         },
 
         async handleImageUpload(event) {
@@ -1479,7 +1479,7 @@
     function convertImageToDataURL(imageFile) {
       return new Promise((resolve, reject) => {
         if (!imageFile) {
-          reject(new Error("Please select an image file."));
+          reject(new Error("Veuillez sélectionner un fichier image."));
           return;
         }
 
@@ -1500,7 +1500,7 @@
 
           return `<div class="code-block">
         <pre><code class="hljs ${lang}">${highlighted}</code></pre>
-  <div class="copy-code-btn" @click="handleCopyCode" title="Copy code">
+  <div class="copy-code-btn" @click="handleCopyCode" title="Copier le code">
     <svg fill="currentColor" viewBox="0 0 16 16">
       <path fill-rule="evenodd" d="M4 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1zM2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1h1v1a2 2 0 0 1-2 2H2a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h1v1z"/>
     </svg>
@@ -1533,7 +1533,7 @@
         renderer(token) {
           const text = '<p>' + token.text.trim().replace(/\n+/g, '</p><p>') + '</p>';
           return `<details open class="think">
-            <summary>Deeply thought</summary>
+            <summary>Réflexion approfondie</summary>
             <blockquote>${text}</blockquote>
           </details>`;
         },

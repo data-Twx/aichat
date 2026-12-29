@@ -34,7 +34,7 @@ impl SseHandler {
         let ret = self
             .sender
             .send(SseEvent::Text(text.to_string()))
-            .with_context(|| "Failed to send SseEvent:Text");
+            .with_context(|| "Échec de l’envoi de SseEvent:Text");
         if let Err(err) = ret {
             if self.abort_signal.aborted() {
                 return Ok(());
@@ -51,7 +51,7 @@ impl SseHandler {
             if self.abort_signal.aborted() {
                 return;
             }
-            warn!("Failed to send SseEvent:Done");
+            warn!("Échec de l’envoi de SseEvent:Done");
         }
     }
 
@@ -116,7 +116,7 @@ where
                             Ok(data) => data,
                             Err(_) => {
                                 bail!(
-                                    "Invalid response data: {text} (status: {})",
+                                    "Données de réponse invalides : {text} (statut : {})",
                                     status.as_u16()
                                 );
                             }
@@ -126,7 +126,7 @@ where
                     EventSourceError::InvalidContentType(header_value, res) => {
                         let text = res.text().await?;
                         bail!(
-                            "Invalid response event-stream. content-type: {}, data: {text}",
+                            "Flux d’événements de réponse invalide. content-type : {}, données : {text}",
                             header_value.to_str().unwrap_or_default()
                         );
                     }
@@ -151,7 +151,7 @@ where
     let mut unparsed_bytes = vec![];
     while let Some(chunk_bytes) = stream.next().await {
         let chunk_bytes =
-            chunk_bytes.map_err(|err| anyhow!("Failed to read json stream, {err}"))?;
+            chunk_bytes.map_err(|err| anyhow!("Échec de la lecture du flux JSON, {err}"))?;
         unparsed_bytes.extend(chunk_bytes);
         match std::str::from_utf8(&unparsed_bytes) {
             Ok(text) => {

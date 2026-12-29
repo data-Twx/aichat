@@ -64,9 +64,9 @@ impl Rag {
         abort_signal: AbortSignal,
     ) -> Result<Self> {
         if !*IS_STDOUT_TERMINAL {
-            bail!("Failed to init rag in non-interactive mode");
+            bail!("Impossible d’initialiser le RAG en mode non interactif");
         }
-        println!("⚙ Initializing RAG...");
+        println!("⚙ Initialisation du RAG...");
         let (embedding_model, chunk_size, chunk_overlap) = Self::create_config(config)?;
         let (reranker_model, top_k) = {
             let config = config.read();
@@ -94,13 +94,13 @@ impl Rag {
         )
         .await?;
         if rag.save()? {
-            println!("✓ Saved RAG to '{}'.", save_path.display());
+            println!("✓ RAG enregistré dans '{}'.", save_path.display());
         }
         Ok(rag)
     }
 
     pub fn load(config: &GlobalConfig, name: &str, path: &Path) -> Result<Self> {
-        let err = || format!("Failed to load rag '{name}' at '{}'", path.display());
+        let err = || format!("Échec du chargement du RAG '{name}' à '{}'", path.display());
         let content = fs::read_to_string(path).with_context(err)?;
         let data: RagData = serde_yaml::from_str(&content).with_context(err)?;
         Self::create(config, name, path, data)
@@ -144,7 +144,7 @@ impl Rag {
         )
         .await?;
         if self.save()? {
-            println!("✓ Saved rag to '{}'.", self.path);
+            println!("✓ RAG enregistré dans '{}'.", self.path);
         }
         Ok(())
     }
@@ -160,13 +160,13 @@ impl Rag {
         };
         let embedding_model_id = match embedding_model_id {
             Some(value) => {
-                println!("Select embedding model: {value}");
+                println!("Modèle d’embedding sélectionné : {value}");
                 value
             }
             None => {
                 let models = list_models(&config.read(), ModelType::Embedding);
                 if models.is_empty() {
-                    bail!("No available embedding model");
+                    bail!("Aucun modèle d’embedding disponible");
                 }
                 select_embedding_model(&models)?
             }
@@ -176,14 +176,14 @@ impl Rag {
 
         let chunk_size = match chunk_size {
             Some(value) => {
-                println!("Set chunk size: {value}");
+                println!("Taille de fragment : {value}");
                 value
             }
             None => set_chunk_size(&embedding_model)?,
         };
         let chunk_overlap = match chunk_overlap {
             Some(value) => {
-                println!("Set chunk overlay: {value}");
+                println!("Chevauchement des fragments : {value}");
                 value
             }
             None => {
@@ -248,9 +248,9 @@ impl Rag {
         ensure_parent_exists(path)?;
 
         let content = serde_yaml::to_string(&self.data)
-            .with_context(|| format!("Failed to serde rag '{}'", self.name))?;
+            .with_context(|| format!("Échec de la sérialisation du RAG '{}'", self.name))?;
         fs::write(path, content).with_context(|| {
-            format!("Failed to save rag '{}' to '{}'", self.name, path.display())
+            format!("Échec de l’enregistrement du RAG '{}' dans '{}'", self.name, path.display())
         })?;
 
         Ok(true)
@@ -280,7 +280,7 @@ impl Rag {
             "files": files,
         });
         let output = serde_yaml::to_string(&data)
-            .with_context(|| format!("Unable to show info about rag '{}'", self.name))?;
+            .with_context(|| format!("Impossible d’afficher les informations du RAG '{}'", self.name))?;
         Ok(output)
     }
 
@@ -382,7 +382,7 @@ impl Rag {
         };
         for start_url in recursive_urls {
             index += 1;
-            println!("Load {start_url}** [{index}/{total}]");
+            println!("Chargement de {start_url}** [{index}/{total}]");
             match load_recursive_url(&loaders, &start_url).await {
                 Ok(v) => loaded_documents.extend(v),
                 Err(err) => handle_error(err, &mut has_error),
@@ -390,7 +390,7 @@ impl Rag {
         }
         for url in urls {
             index += 1;
-            println!("Load {url} [{index}/{total}]");
+            println!("Chargement de {url} [{index}/{total}]");
             match load_url(&loaders, &url).await {
                 Ok(v) => loaded_documents.push(v),
                 Err(err) => handle_error(err, &mut has_error),
@@ -398,7 +398,7 @@ impl Rag {
         }
         for protocol_path in protocol_paths {
             index += 1;
-            println!("Load {protocol_path} [{index}/{total}]");
+            println!("Chargement de {protocol_path} [{index}/{total}]");
             match load_protocol_path(&loaders, &protocol_path) {
                 Ok(v) => loaded_documents.extend(v),
                 Err(err) => handle_error(err, &mut has_error),
@@ -406,7 +406,7 @@ impl Rag {
         }
         for local_path in local_paths {
             index += 1;
-            println!("Load {local_path} [{index}/{total}]");
+            println!("Chargement de {local_path} [{index}/{total}]");
             match load_file(&loaders, &local_path).await {
                 Ok(v) => loaded_documents.push(v),
                 Err(err) => handle_error(err, &mut has_error),
@@ -416,13 +416,13 @@ impl Rag {
         if has_error {
             let mut aborted = true;
             if *IS_STDOUT_TERMINAL && total > 0 {
-                let ans = Confirm::new("Some documents failed to load. Continue?")
+                let ans = Confirm::new("Certains documents n’ont pas pu être chargés. Continuer ?")
                     .with_default(false)
                     .prompt()?;
                 aborted = !ans;
             }
             if aborted {
-                bail!("Aborted");
+                bail!("Interrompu");
             }
         }
 
@@ -496,7 +496,7 @@ impl Rag {
         self.data.document_paths = document_paths.into_iter().collect();
 
         if self.data.files.is_empty() {
-            bail!("No RAG files");
+            bail!("Aucun fichier RAG");
         }
 
         progress(&spinner, "Building store".into());
@@ -545,7 +545,7 @@ impl Rag {
                     }
                 }
                 let data = RerankData::new(query.to_string(), documents, top_k);
-                let list = client.rerank(&data).await.context("Failed to rerank")?;
+                let list = client.rerank(&data).await.context("Échec du reranking")?;
                 let ids: Vec<_> = list
                     .into_iter()
                     .take(top_k)
@@ -660,7 +660,7 @@ impl Rag {
         for (index, texts) in batch_chunks.enumerate() {
             progress(
                 &spinner,
-                format!("Creating embeddings [{}/{batch_chunks_len}]", index + 1),
+                format!("Création des embeddings [{}/{batch_chunks_len}]", index + 1),
             );
             let chunk_data = EmbeddingsData {
                 texts: texts.to_vec(),
@@ -678,7 +678,7 @@ impl Rag {
                     }
                     Err(e) => {
                         return Err(e).with_context(|| {
-                            format!("Failed to create embedding after {retry_limit} attempts")
+                            format!("Échec de la création des embeddings après {retry_limit} tentatives")
                         })?
                     }
                 }
@@ -859,7 +859,7 @@ fn select_embedding_model(models: &[&Model]) -> Result<String> {
         .iter()
         .map(|v| SelectOption::new(v.id(), v.description()))
         .collect();
-    let result = Select::new("Select embedding model:", models).prompt()?;
+    let result = Select::new("Sélectionnez le modèle d’embedding :", models).prompt()?;
     Ok(result.value)
 }
 
@@ -885,14 +885,14 @@ fn set_chunk_size(model: &Model) -> Result<usize> {
     let default_value = model.default_chunk_size().to_string();
     let help_message = model
         .max_tokens_per_chunk()
-        .map(|v| format!("The model's max_tokens is {v}"));
+        .map(|v| format!("Le max_tokens du modèle est {v}"));
 
-    let mut text = Text::new("Set chunk size:")
+    let mut text = Text::new("Définissez la taille de fragment :")
         .with_default(&default_value)
         .with_validator(move |text: &str| {
             let out = match text.parse::<usize>() {
                 Ok(_) => Validation::Valid,
-                Err(_) => Validation::Invalid("Must be a integer".into()),
+                Err(_) => Validation::Invalid("Doit être un entier".into()),
             };
             Ok(out)
         });
@@ -900,25 +900,25 @@ fn set_chunk_size(model: &Model) -> Result<usize> {
         text = text.with_help_message(help_message);
     }
     let value = text.prompt()?;
-    value.parse().map_err(|_| anyhow!("Invalid chunk_size"))
+    value.parse().map_err(|_| anyhow!("chunk_size invalide"))
 }
 
 fn set_chunk_overlay(default_value: usize) -> Result<usize> {
-    let value = Text::new("Set chunk overlay:")
+    let value = Text::new("Définissez le chevauchement des fragments :")
         .with_default(&default_value.to_string())
         .with_validator(move |text: &str| {
             let out = match text.parse::<usize>() {
                 Ok(_) => Validation::Valid,
-                Err(_) => Validation::Invalid("Must be a integer".into()),
+                Err(_) => Validation::Invalid("Doit être un entier".into()),
             };
             Ok(out)
         })
         .prompt()?;
-    value.parse().map_err(|_| anyhow!("Invalid chunk_overlay"))
+    value.parse().map_err(|_| anyhow!("chunk_overlay invalide"))
 }
 
 fn add_documents() -> Result<Vec<String>> {
-    let text = Text::new("Add documents:")
+    let text = Text::new("Ajoutez des documents :")
         .with_validator(required!("This field is required"))
         .with_help_message("e.g. file;dir/;dir/**/*.{md,mdx};loader:resource;url;website/**")
         .prompt()?;
@@ -966,7 +966,7 @@ async fn resolve_paths<T: AsRef<str>>(
         } else {
             let resolved_path = resolve_home_dir(path);
             let absolute_path = to_absolute_path(&resolved_path)
-                .with_context(|| format!("Invalid path '{path}'"))?;
+                .with_context(|| format!("Chemin invalide '{path}'"))?;
             absolute_paths.push(resolved_path);
             document_paths.insert(absolute_path);
         }

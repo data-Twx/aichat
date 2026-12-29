@@ -82,7 +82,7 @@ pub async fn fetch_with_loaders(
     };
     let mut res = client.get(path).send().await?;
     if !res.status().is_success() {
-        bail!("Invalid status: {}", res.status());
+        bail!("Statut invalide : {}", res.status());
     }
     let content_type = res
         .headers()
@@ -127,7 +127,7 @@ pub async fn fetch_with_loaders(
     };
     let result = if is_media {
         if !allow_media {
-            bail!("Unexpected media type")
+            bail!("Type de média inattendu")
         }
         let image_bytes = res.bytes().await?;
         let image_base64 = base64_encode(&image_bytes);
@@ -146,7 +146,7 @@ pub async fn fetch_with_loaders(
                     save_file.write_all(&chunk).await?;
                 }
                 let contents = if size == 0 {
-                    println!("{}", warning_text(&format!("No content at '{path}'")));
+                    println!("{}", warning_text(&format!("Aucun contenu à '{path}'")));
                     String::new()
                 } else {
                     run_loader_command(&save_path, &extension, loader_command)?
@@ -186,7 +186,7 @@ pub async fn fetch_models(api_base: &str, api_key: Option<&str>) -> Result<Vec<S
         })
         .unwrap_or_default();
     if result.is_empty() {
-        bail!("No valid models")
+        bail!("Aucun modèle valide")
     }
     result.sort_unstable();
     Ok(result)
@@ -225,7 +225,7 @@ pub async fn crawl_website(start_url: &str, options: CrawlOptions) -> Result<Vec
     if let Ok(true) = GITHUB_REPO_RE.is_match(start_url.as_str()) {
         paths = crawl_gh_tree(&start_url, &options.exclude)
             .await
-            .with_context(|| "Failed to craw github repo".to_string())?;
+            .with_context(|| "Échec de l’exploration du dépôt GitHub".to_string())?;
     }
 
     let semaphore = Arc::new(Semaphore::new(MAX_CRAWLS));
@@ -247,10 +247,10 @@ pub async fn crawl_website(start_url: &str, options: CrawlOptions) -> Result<Vec
                     let _permit = permit.await?;
                     let url = normalized_start_url
                         .join(&path)
-                        .map_err(|_| anyhow!("Invalid crawl page at {}", path))?;
+                        .map_err(|_| anyhow!("Page d’exploration invalide à {}", path))?;
                     let mut page = crawl_page(&normalized_start_url, &path, options)
                         .await
-                        .with_context(|| format!("Failed to crawl {}", url.as_str()))?;
+                        .with_context(|| format!("Échec de l’exploration de {}", url.as_str()))?;
                     page.0 = url.as_str().to_string();
                     Ok(page)
                 }
@@ -268,7 +268,7 @@ pub async fn crawl_website(start_url: &str, options: CrawlOptions) -> Result<Vec
             match res {
                 Ok((path, text, links)) => {
                     if !options.no_log {
-                        println!("Crawled {path}");
+                        println!("Exploré : {path}");
                     }
                     if !text.is_empty() {
                         result_pages.push(Page { path, text });
@@ -305,7 +305,7 @@ pub struct Page {
 async fn crawl_gh_tree(start_url: &Url, exclude: &[String]) -> Result<Vec<String>> {
     let path_segs: Vec<&str> = start_url.path().split('/').collect();
     if path_segs.len() < 4 {
-        bail!("Invalid gh tree {}", start_url.as_str());
+        bail!("Arborescence GitHub invalide {}", start_url.as_str());
     }
     let client = match *CLIENT {
         Ok(ref client) => client,
@@ -330,7 +330,7 @@ async fn crawl_gh_tree(start_url: &Url, exclude: &[String]) -> Result<Vec<String
 
     let sha = res_body["object"]["sha"]
         .as_str()
-        .ok_or_else(|| anyhow!("Not found branch or tag"))?;
+        .ok_or_else(|| anyhow!("Branche ou étiquette introuvable"))?;
 
     let url = format!("https://api.github.com/repos/{owner}/{repo}/git/trees/{sha}?recursive=true");
 
@@ -345,7 +345,7 @@ async fn crawl_gh_tree(start_url: &Url, exclude: &[String]) -> Result<Vec<String
         .await?;
     let tree = res_body["tree"]
         .as_array()
-        .ok_or_else(|| anyhow!("Invalid github repo tree"))?;
+        .ok_or_else(|| anyhow!("Arborescence du dépôt GitHub invalide"))?;
     let paths = tree
         .iter()
         .flat_map(|v| {
@@ -391,7 +391,7 @@ async fn crawl_page(
 
     let mut links = HashSet::new();
     let document = Html::parse_document(&body);
-    let selector = Selector::parse("a").map_err(|err| anyhow!("Invalid link selector, {}", err))?;
+    let selector = Selector::parse("a").map_err(|err| anyhow!("Sélecteur de lien invalide, {}", err))?;
 
     for element in document.select(&selector) {
         if let Some(href) = element.value().attr("href") {
@@ -411,7 +411,7 @@ async fn crawl_page(
 
     let text = if let Some(selector) = &options.extract {
         let selector = Selector::parse(selector)
-            .map_err(|err| anyhow!("Invalid extract selector, {}", err))?;
+            .map_err(|err| anyhow!("Sélecteur d’extraction invalide, {}", err))?;
         document
             .select(&selector)
             .map(|v| html_to_md(&v.html()))

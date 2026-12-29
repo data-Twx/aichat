@@ -114,7 +114,7 @@ pub async fn openai_chat_completions_streaming(
                     function_arguments = String::from("{}");
                 }
                 let arguments: Value = function_arguments.parse().with_context(|| {
-                    format!("Tool call '{function_name}' have non-JSON arguments '{function_arguments}'")
+                    format!("L’appel d’outil '{function_name}' a des arguments non JSON '{function_arguments}'")
                 })?;
                 handler.tool_call(ToolCall::new(
                     function_name.clone(),
@@ -164,7 +164,7 @@ pub async fn openai_chat_completions_streaming(
                         function_arguments = String::from("{}");
                     }
                     let arguments: Value = function_arguments.parse().with_context(|| {
-                        format!("Tool call '{function_name}' have non-JSON arguments '{function_arguments}'")
+                        format!("L’appel d’outil '{function_name}' a des arguments non JSON '{function_arguments}'")
                     })?;
                     handler.tool_call(ToolCall::new(
                         function_name.clone(),
@@ -208,7 +208,7 @@ pub async fn openai_embeddings(
         catch_error(&data, status.as_u16())?;
     }
     let res_body: EmbeddingsResBody =
-        serde_json::from_value(data).context("Invalid embeddings data")?;
+        serde_json::from_value(data).context("Données d’embeddings invalides")?;
     let output = res_body.data.into_iter().map(|v| v.embedding).collect();
     Ok(output)
 }
@@ -370,7 +370,7 @@ pub fn openai_extract_chat_completions(data: &Value) -> Result<ChatCompletionsOu
                 call["id"].as_str(),
             ) {
                 let arguments: Value = arguments.parse().with_context(|| {
-                    format!("Tool call '{name}' have non-JSON arguments '{arguments}'")
+                    format!("L’appel d’outil '{name}' a des arguments non JSON '{arguments}'")
                 })?;
                 tool_calls.push(ToolCall::new(
                     name.to_string(),
@@ -382,7 +382,7 @@ pub fn openai_extract_chat_completions(data: &Value) -> Result<ChatCompletionsOu
     };
 
     if text.is_empty() && tool_calls.is_empty() {
-        bail!("Invalid response data: {data}");
+        bail!("Données de réponse invalides : {data}");
     }
     let text = if !reasoning.is_empty() {
         format!("<think>\n{reasoning}\n</think>\n\n{text}")

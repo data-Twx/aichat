@@ -1,129 +1,129 @@
 # ---- llm ----
-model: openai:gpt-4o             # Specify the LLM to use
-temperature: null                # Set default temperature parameter (0, 1)
-top_p: null                      # Set default top-p parameter, with a range of (0, 1) or (0, 2) depending on the model
+model: openai:gpt-4o             # Spécifie le LLM à utiliser
+temperature: null                # Définit le paramètre temperature par défaut (0, 1)
+top_p: null                      # Définit le paramètre top-p par défaut, plage (0, 1) ou (0, 2) selon le modèle
 
-# ---- behavior ----
-stream: true                     # Controls whether to use the stream-style API.
-save: true                       # Indicates whether to persist the message
-keybindings: emacs               # Choose keybinding style (emacs, vi)
-editor: null                     # Specifies the command used to edit input buffer or session. (e.g. vim, emacs, nano).
-wrap: no                         # Controls text wrapping (no, auto, <max-width>)
-wrap_code: false                 # Enables or disables wrapping of code blocks
+# ---- comportement ----
+stream: true                     # Contrôle l’utilisation de l’API en mode flux.
+save: true                       # Indique si le message est conservé
+keybindings: emacs               # Style de raccourcis clavier (emacs, vi)
+editor: null                     # Commande utilisée pour éditer le tampon de saisie ou la session (ex. vim, emacs, nano).
+wrap: no                         # Contrôle le retour à la ligne du texte (no, auto, <max-width>)
+wrap_code: false                 # Active ou désactive le retour à la ligne des blocs de code
 
-# ---- function-calling ----
-# Visit https://github.com/sigoden/llm-functions for setup instructions
-function_calling: true           # Enables or disables function calling (Globally).
-mapping_tools:                   # Alias for a tool or toolset
+# ---- appel de fonctions ----
+# Voir https://github.com/sigoden/llm-functions pour les instructions d’installation
+function_calling: true           # Active ou désactive l’appel de fonctions (globalement).
+mapping_tools:                   # Alias pour un outil ou un ensemble d’outils
   fs: 'fs_cat,fs_ls,fs_mkdir,fs_rm,fs_write'
-use_tools: null                  # Which tools to use by default. (e.g. 'fs,web_search')
+use_tools: null                  # Outils à utiliser par défaut (ex. 'fs,web_search')
 
-# ---- prelude ----
-repl_prelude: null               # Set a default role or session for REPL mode (e.g. role:<name>, session:<name>, <session>:<role>)
-cmd_prelude: null                # Set a default role or session for CMD mode (e.g. role:<name>, session:<name>, <session>:<role>)
-agent_prelude: null              # Set a session to use when starting a agent (e.g. temp, default)
+# ---- préambule ----
+repl_prelude: null               # Définit un rôle ou une session par défaut pour le mode REPL (ex. role:<name>, session:<name>, <session>:<role>)
+cmd_prelude: null                # Définit un rôle ou une session par défaut pour le mode CMD (ex. role:<name>, session:<name>, <session>:<role>)
+agent_prelude: null              # Session à utiliser au démarrage d’un agent (ex. temp, default)
 
 # ---- session ----
-# Controls the persistence of the session. if true, auto save; if false, not save; if null, asking the user
+# Contrôle la persistance de la session : true = sauvegarde auto, false = pas de sauvegarde, null = demande à l’utilisateur
 save_session: null
-# Compress session when token count reaches or exceeds this threshold
+# Compresse la session lorsque le nombre de jetons atteint ou dépasse ce seuil
 compress_threshold: 4000
-# Text prompt used for creating a concise summary of session message
-summarize_prompt: 'Summarize the discussion briefly in 200 words or less to use as a prompt for future context.'
-# Text prompt used for including the summary of the entire session
-summary_prompt: 'This is a summary of the chat history as a recap: '
+# Consigne utilisée pour créer un résumé concis des messages de la session
+summarize_prompt: 'Résume brièvement la discussion en 200 mots ou moins pour servir de contexte futur.'
+# Consigne utilisée pour inclure le résumé de toute la session
+summary_prompt: 'Voici un résumé de l’historique de la conversation : '
 
 # ---- RAG ----
-# See [RAG-Guide](https://github.com/sigoden/aichat/wiki/RAG-Guide) for more details.
-rag_embedding_model: null        # Specifies the embedding model used for context retrieval
-rag_reranker_model: null         # Specifies the reranker model used for sorting retrieved documents
-rag_top_k: 5                     # Specifies the number of documents to retrieve for answering queries
-rag_chunk_size: null             # Defines the size of chunks for document processing in characters
-rag_chunk_overlap: null          # Defines the overlap between chunks
-# Defines the query structure using variables like __CONTEXT__ and __INPUT__ to tailor searches to specific needs
+# Voir [RAG-Guide](https://github.com/sigoden/aichat/wiki/RAG-Guide) pour plus de détails.
+rag_embedding_model: null        # Modèle d’embedding utilisé pour la recherche de contexte
+rag_reranker_model: null         # Modèle de reranking utilisé pour trier les documents récupérés
+rag_top_k: 5                     # Nombre de documents à récupérer pour répondre aux requêtes
+rag_chunk_size: null             # Définit la taille des fragments de traitement des documents, en caractères
+rag_chunk_overlap: null          # Définit le chevauchement entre fragments
+# Définit la structure de la requête avec les variables __CONTEXT__ et __INPUT__ pour adapter les recherches
 rag_template: |
-  Answer the query based on the context while respecting the rules. (user query, some textual context and rules, all inside xml tags)
+  Réponds à la requête en te basant sur le contexte tout en respectant les règles. (requête de l’utilisateur, contexte textuel et règles, le tout entre balises xml)
 
   <context>
   __CONTEXT__
   </context>
 
   <rules>
-  - If you don't know, just say so.
-  - If you are not sure, ask for clarification.
-  - Answer in the same language as the user query.
-  - If the context appears unreadable or of poor quality, tell the user then answer as best as you can.
-  - If the answer is not in the context but you think you know the answer, explain that to the user then answer with your own knowledge.
-  - Answer directly and without using xml tags.
+  - Si tu ne sais pas, dis-le simplement.
+  - Si tu n’es pas sûr, demande une clarification.
+  - Réponds dans la même langue que la requête de l’utilisateur.
+  - Si le contexte semble illisible ou de mauvaise qualité, préviens l’utilisateur puis réponds au mieux.
+  - Si la réponse ne figure pas dans le contexte mais que tu penses la connaître, explique-le à l’utilisateur puis réponds avec tes propres connaissances.
+  - Réponds directement et sans utiliser de balises xml.
   </rules>
 
   <user_query>
   __INPUT__
   </user_query>
 
-# Define document loaders to control how RAG and `.file`/`--file` load files of specific formats.
+# Définit les chargeurs de documents pour le RAG et `.file`/`--file` selon le format.
 document_loaders:
-  # You can add custom loaders using the following syntax:
-  #   <file-extension>: <command-to-load-the-file>
-  # Note: Use `$1` for input file and `$2` for output file. If `$2` is omitted, use stdout as output.
-  pdf: 'pdftotext $1 -'                         # Load .pdf file, see https://poppler.freedesktop.org to set up pdftotext
-  docx: 'pandoc --to plain $1'                  # Load .docx file, see https://pandoc.org to set up pandoc
+  # Vous pouvez ajouter des chargeurs personnalisés avec la syntaxe suivante :
+  #   <extension-fichier>: <commande-de-chargement>
+  # Remarque : `$1` = fichier d’entrée, `$2` = fichier de sortie. Sans `$2`, la sortie standard est utilisée.
+  pdf: 'pdftotext $1 -'                         # Charge un fichier .pdf, voir https://poppler.freedesktop.org pour installer pdftotext
+  docx: 'pandoc --to plain $1'                  # Charge un fichier .docx, voir https://pandoc.org pour installer pandoc
 
-# ---- apperence ----
-highlight: true                  # Controls syntax highlighting
-light_theme: false               # Activates a light color theme when true. env: AICHAT_LIGHT_THEME
-# Custom REPL left/right prompts, see https://github.com/sigoden/aichat/wiki/Custom-REPL-Prompt for more details
+# ---- apparence ----
+highlight: true                  # Active la coloration syntaxique
+light_theme: false               # Active un thème clair si true. env : AICHAT_LIGHT_THEME
+# Invites gauche/droite REPL personnalisées, voir https://github.com/sigoden/aichat/wiki/Custom-REPL-Prompt
 left_prompt:
   '{color.green}{?session {?agent {agent}>}{session}{?role /}}{!session {?agent {agent}>}}{role}{?rag @{rag}}{color.cyan}{?session )}{!session >}{color.reset} '
 right_prompt:
   '{color.purple}{?session {?consume_tokens {consume_tokens}({consume_percent}%)}{!consume_tokens {consume_tokens}}}{color.reset}'
 
-# ---- misc ----
-serve_addr: 127.0.0.1:8000                  # Server listening address 
-user_agent: null                            # Set User-Agent HTTP header, use `auto` for aichat/<current-version>
-save_shell_history: true                    # Whether to save shell execution command to the history file
-# URL to sync model changes from, e.g., https://cdn.jsdelivr.net/gh/sigoden/aichat@main/models.yaml
+# ---- divers ----
+serve_addr: 127.0.0.1:8000                  # Adresse d’écoute du serveur 
+user_agent: null                            # En-tête HTTP User-Agent, `auto` pour aichat/<version-actuelle>
+save_shell_history: true                    # Enregistrer les commandes shell exécutées dans l’historique
+# URL de synchronisation des modèles, ex. https://cdn.jsdelivr.net/gh/sigoden/aichat@main/models.yaml
 sync_models_url: https://raw.githubusercontent.com/sigoden/aichat/refs/heads/main/models.yaml
 
 # ---- clients ----
 clients:
-  # All clients have the following configuration:
+  # Tous les clients partagent cette configuration :
   # - type: xxxx
-  #   name: xxxx                                      # Only use it to distinguish clients with the same client type. Optional
+  #   name: xxxx                                      # Utile pour distinguer des clients de même type. Optionnel
   #   models:
-  #     - name: xxxx                                  # Chat model
+  #     - name: xxxx                                  # Modèle de chat
   #       max_input_tokens: 100000
   #       supports_vision: true
   #       supports_function_calling: true
-  #     - name: xxxx                                  # Embedding model
+  #     - name: xxxx                                  # Modèle d’embedding
   #       type: embedding
   #       default_chunk_size: 1500                        
   #       max_batch_size: 100
-  #     - name: xxxx                                  # Reranker model
+  #     - name: xxxx                                  # Modèle de reranking
   #       type: reranker 
-  #   patch:                                          # Patch api
-  #     chat_completions:                             # Api type, possible values: chat_completions, embeddings, and rerank
-  #       <regex>:                                    # The regex to match model names, e.g. '.*' 'gpt-4o' 'gpt-4o|gpt-4-.*'
-  #         url: ''                                   # Patch request url
-  #         body:                                     # Patch request body
+  #   patch:                                          # API de patch
+  #     chat_completions:                             # Type d’API : chat_completions, embeddings ou rerank
+  #       <regex>:                                    # Expression régulière pour les noms de modèles, ex. '.*' 'gpt-4o' 'gpt-4o|gpt-4-.*'
+  #         url: ''                                   # URL de la requête patchée
+  #         body:                                     # Corps de la requête patchée
   #           <json>
-  #         headers:                                  # Patch request headers
+  #         headers:                                  # En-têtes de la requête patchée
   #           <key>: <value>
   #   extra:
-  #     proxy: socks5://127.0.0.1:1080                # Set proxy
-  #     connect_timeout: 10                           # Set timeout in seconds for connect to api
+  #     proxy: socks5://127.0.0.1:1080                # Définir un proxy
+  #     connect_timeout: 10                           # Délai de connexion à l’API, en secondes
 
-  # See https://platform.openai.com/docs/quickstart
+  # Voir https://platform.openai.com/docs/quickstart
   - type: openai
-    api_base: https://api.openai.com/v1               # Optional
+    api_base: https://api.openai.com/v1               # Optionnel
     api_key: xxx
-    organization_id: org-xxx                          # Optional
+    organization_id: org-xxx                          # Optionnel
 
-  # For any platform compatible with OpenAI's API
+  # Pour toute plateforme compatible avec l’API OpenAI
   - type: openai-compatible
     name: ollama
     api_base: http://localhost:11434/v1
-    api_key: xxx                                      # Optional
+    api_key: xxx                                      # Optionnel
     models:
       - name: deepseek-r1
         max_input_tokens: 131072
@@ -158,7 +158,7 @@ clients:
 
   # See https://docs.anthropic.com/claude/reference/getting-started-with-the-api
   - type: claude
-    api_base: https://api.anthropic.com/v1            # Optional
+    api_base: https://api.anthropic.com/v1            # Optionnel
     api_key: xxx
 
   # See https://docs.mistral.ai/
@@ -181,7 +181,7 @@ clients:
 
   # See https://docs.cohere.com/docs/the-cohere-platform
   - type: cohere
-    api_base: https://api.cohere.ai/v2                # Optional
+    api_base: https://api.cohere.ai/v2                # Optionnel
     api_key: xxx
 
   # See https://docs.perplexity.ai/docs/getting-started
@@ -201,7 +201,7 @@ clients:
     api_base: https://{RESOURCE}.openai.azure.com
     api_key: xxx
     models:
-      - name: gpt-4o                                  # Model deployment name
+      - name: gpt-4o                                  # Nom du déploiement du modèle
         max_input_tokens: 128000
         supports_vision: true
         supports_function_calling: true
@@ -210,10 +210,10 @@ clients:
   - type: vertexai
     project_id: xxx
     location: xxx
-    # Specifies a application-default-credentials (adc) file
-    # Run `gcloud auth application-default login` to init the adc file
-    # see https://cloud.google.com/docs/authentication/external/set-up-adc
-    adc_file: <gcloud-config-dir>/application_default_credentials.json>  # Optional field
+    # Spécifie un fichier application-default-credentials (adc)
+    # Exécutez `gcloud auth application-default login` pour initialiser le fichier adc
+    # voir https://cloud.google.com/docs/authentication/external/set-up-adc
+    adc_file: <gcloud-config-dir>/application_default_credentials.json>  # Optionnel field
     patch:
       chat_completions:
         'gemini-.*':
@@ -233,7 +233,7 @@ clients:
     access_key_id: xxx
     secret_access_key: xxx
     region: xxx
-    session_token: xxx  # Optional, only needed for temporary credentials
+    session_token: xxx  # Optionnel, only needed for temporary credentials
 
   # See https://developers.cloudflare.com/workers-ai/
   - type: openai-compatible
@@ -302,7 +302,7 @@ clients:
     api_key: xxx
 
 
-  # ----- RAG dedicated -----
+  # ----- dédiés au RAG -----
 
   # See https://jina.ai
   - type: openai-compatible

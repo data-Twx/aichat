@@ -198,7 +198,7 @@ async fn chat_completions_streaming(
     if !status.is_success() {
         let data: Value = res.json().await?;
         catch_error(&data, status.as_u16())?;
-        bail!("Invalid response data: {data}");
+        bail!("Données de réponse invalides : {data}");
     }
 
     let mut function_name = String::new();
@@ -288,10 +288,10 @@ async fn chat_completions_streaming(
                     let payload = base64_decode(message.payload())?;
                     let data = String::from_utf8_lossy(&payload);
 
-                    bail!("Invalid response data: {data} (smithy_type: {smithy_type})")
+                    bail!("Données de réponse invalides : {data} (smithy_type : {smithy_type})")
                 }
                 _ => {
-                    bail!("Unrecognized message, message_type: {message_type}, smithy_type: {smithy_type}",);
+                    bail!("Message non reconnu, message_type : {message_type}, smithy_type : {smithy_type}",);
                 }
             }
         }
@@ -309,7 +309,7 @@ async fn embeddings(builder: RequestBuilder) -> Result<EmbeddingsOutput> {
     }
 
     let res_body: EmbeddingsResBody =
-        serde_json::from_value(data).context("Invalid embeddings data")?;
+        serde_json::from_value(data).context("Données d’embeddings invalides")?;
     Ok(res_body.embeddings)
 }
 
@@ -515,7 +515,7 @@ fn extract_chat_completions(data: &Value) -> Result<ChatCompletionsOutput> {
     }
 
     if text.is_empty() && tool_calls.is_empty() {
-        bail!("Invalid response data: {data}");
+        bail!("Données de réponse invalides : {data}");
     }
 
     let output = ChatCompletionsOutput {

@@ -1,113 +1,115 @@
-# AIChat: All-in-one LLM CLI Tool
+# AIChat : outil CLI LLM tout-en-un (adaptation française)
 
 [![CI](https://github.com/sigoden/aichat/actions/workflows/ci.yaml/badge.svg)](https://github.com/sigoden/aichat/actions/workflows/ci.yaml)
 [![Crates](https://img.shields.io/crates/v/aichat.svg)](https://crates.io/crates/aichat)
 [![Discord](https://img.shields.io/discord/1226737085453701222?label=Discord)](https://discord.gg/mr3ZZUB9hG)
 
-AIChat is an all-in-one LLM CLI tool featuring Shell Assistant, CMD & REPL Mode, RAG, AI Tools & Agents, and More. 
+> Adaptation française non officielle du projet [sigoden/aichat](https://github.com/sigoden/aichat) (version 0.30.0), publiée sous la même licence MIT/Apache-2.0. L’interface, l’aide CLI, les messages du REPL et la documentation sont traduits en français.
 
-## Install
+AIChat est un outil CLI LLM tout-en-un proposant un assistant shell, des modes CMD et REPL, le RAG, des outils et agents IA, et bien plus encore.
 
-### Package Managers
+## Installation
 
-- **Rust Developers:** `cargo install aichat`
-- **Homebrew/Linuxbrew Users:** `brew install aichat`
-- **Pacman Users**: `pacman -S aichat`
-- **Windows Scoop Users:** `scoop install aichat`
-- **Android Termux Users:** `pkg install aichat`
+### Gestionnaires de paquets
 
-### Pre-built Binaries
+- **Développeurs Rust :** `cargo install aichat`
+- **Utilisateurs Homebrew/Linuxbrew :** `brew install aichat`
+- **Utilisateurs Pacman :** `pacman -S aichat`
+- **Utilisateurs Windows Scoop :** `scoop install aichat`
+- **Utilisateurs Android Termux :** `pkg install aichat`
 
-Download pre-built binaries for macOS, Linux, and Windows from [GitHub Releases](https://github.com/sigoden/aichat/releases), extract them, and add the `aichat` binary to your `$PATH`.
+### Binaires précompilés
 
-## Features
+Téléchargez les binaires précompilés pour macOS, Linux et Windows depuis les [versions GitHub](https://github.com/sigoden/aichat/releases), extrayez-les et ajoutez le binaire `aichat` à votre `$PATH`.
 
-### Multi-Providers
+## Fonctionnalités
 
-Integrate seamlessly with over 20 leading LLM providers through a unified interface. Supported providers include OpenAI, Claude, Gemini (Google AI Studio), Ollama, Groq, Azure-OpenAI, VertexAI, Bedrock, Github Models, Mistral, Deepseek, AI21, XAI Grok, Cohere, Perplexity, Cloudflare, OpenRouter, Ernie, Qianwen, Moonshot, ZhipuAI, MiniMax, Deepinfra, VoyageAI, any OpenAI-Compatible API provider.
+### Multi-fournisseurs
 
-### CMD Mode
+Intégrez facilement plus de 20 fournisseurs LLM majeurs via une interface unifiée : OpenAI, Claude, Gemini (Google AI Studio), Ollama, Groq, Azure-OpenAI, VertexAI, Bedrock, Github Models, Mistral, Deepseek, AI21, XAI Grok, Cohere, Perplexity, Cloudflare, OpenRouter, Ernie, Qianwen, Moonshot, ZhipuAI, MiniMax, Deepinfra, VoyageAI et tout fournisseur compatible OpenAI.
 
-Explore powerful command-line functionalities with AIChat's CMD mode.
+### Mode CMD
+
+Découvrez les fonctionnalités puissantes en ligne de commande du mode CMD d’AIChat.
 
 ![aichat-cmd](https://github.com/user-attachments/assets/6c58c549-1564-43cf-b772-e1c9fe91d19c)
 
-### REPL Mode
+### Mode REPL
 
-Experience an interactive Chat-REPL with features like tab autocompletion, multi-line input support, history search, configurable keybindings, and custom REPL prompts.
+Profitez d’un chat interactif en REPL avec complétion par tabulation, saisie multi-lignes, recherche dans l’historique, raccourcis configurables et invites REPL personnalisées.
 
 ![aichat-repl](https://github.com/user-attachments/assets/218fab08-cdae-4c3b-bcf8-39b6651f1362)
 
-### Shell Assistant
+### Assistant shell
 
-Elevate your command-line efficiency. Describe your tasks in natural language, and let AIChat transform them into precise shell commands. AIChat intelligently adjusts to your OS and shell environment.
+Améliorez votre efficacité en ligne de commande. Décrivez vos tâches en langage naturel et laissez AIChat les transformer en commandes shell précises. AIChat s’adapte intelligemment à votre système d’exploitation et à votre shell.
 
 ![aichat-execute](https://github.com/user-attachments/assets/0c77e901-0da2-4151-aefc-a2af96bbb004)
 
-### Multi-Form Input
+### Entrées multi-formats
 
-Accept diverse input forms such as stdin, local files and directories, and remote URLs, allowing flexibility in data handling.
+Acceptez diverses formes d’entrée : stdin, fichiers et dossiers locaux, URL distantes, pour une manipulation souple des données.
 
-| Input             | CMD                                  | REPL                             |
-| ----------------- | ------------------------------------ | -------------------------------- |
-| CMD               | `aichat hello`                       |                                  |
-| STDIN             | `cat data.txt \| aichat`             |                                  |
-| Last Reply        |                                      | `.file %%`                       |
-| Local files       | `aichat -f image.png -f data.txt`    | `.file image.png data.txt`       |
-| Local directories | `aichat -f dir/`                     | `.file dir/`                     |
-| Remote URLs       | `aichat -f https://example.com`      | `.file https://example.com`      |
-| External commands | ```aichat -f '`git diff`'```         | ```.file `git diff` ```          |
-| Combine Inputs    | `aichat -f dir/ -f data.txt explain` | `.file dir/ data.txt -- explain` |
+| Entrée             | CMD                                  | REPL                             |
+| ------------------ | ------------------------------------ | -------------------------------- |
+| CMD                | `aichat bonjour`                     |                                  |
+| STDIN              | `cat data.txt \| aichat`             |                                  |
+| Dernière réponse   |                                      | `.file %%`                       |
+| Fichiers locaux    | `aichat -f image.png -f data.txt`    | `.file image.png data.txt`       |
+| Dossiers locaux    | `aichat -f dir/`                     | `.file dir/`                     |
+| URL distantes      | `aichat -f https://example.com`      | `.file https://example.com`      |
+| Commandes externes | ```aichat -f '`git diff`'```         | ```.file `git diff` ```          |
+| Entrées combinées  | `aichat -f dir/ -f data.txt expliquer` | `.file dir/ data.txt -- expliquer` |
 
-### Role
+### Rôle
 
-Customize roles to tailor LLM behavior, enhancing interaction efficiency and boosting productivity.
+Personnalisez des rôles pour adapter le comportement du LLM, améliorer l’efficacité des interactions et la productivité.
 
 ![aichat-role](https://github.com/user-attachments/assets/023df6d2-409c-40bd-ac93-4174fd72f030)
 
-> The role consists of a prompt and model configuration.
+> Un rôle comprend une consigne et une configuration de modèle.
 
 ### Session
 
-Maintain context-aware conversations through sessions, ensuring continuity in interactions.
+Maintenez des conversations conscientes du contexte grâce aux sessions, pour une continuité des interactions.
 
 ![aichat-session](https://github.com/user-attachments/assets/56583566-0f43-435f-95b3-730ae55df031)
 
-> The left side uses a session, while the right side does not use a session.
+> Le côté gauche utilise une session, le côté droit n’en utilise pas.
 
 ### Macro
 
-Streamline repetitive tasks by combining a series of REPL commands into a custom macro.
+Rationalisez les tâches répétitives en combinant une série de commandes REPL dans une macro personnalisée.
 
 ![aichat-macro](https://github.com/user-attachments/assets/23c2a08f-5bd7-4bf3-817c-c484aa74a651)
 
 ### RAG
 
-Integrate external documents into your LLM conversations for more accurate and contextually relevant responses.
+Intégrez des documents externes à vos conversations LLM pour des réponses plus précises et contextuellement pertinentes.
 
 ![aichat-rag](https://github.com/user-attachments/assets/359f0cb8-ee37-432f-a89f-96a2ebab01f6)
 
-### Function Calling
+### Appel de fonctions
 
-Function calling supercharges LLMs by connecting them to external tools and data sources. This unlocks a world of possibilities, enabling LLMs to go beyond their core capabilities and tackle a wider range of tasks.
+L’appel de fonctions amplifie les LLM en les connectant à des outils et sources de données externes. Cela ouvre un champ de possibilités, permettant aux LLM d’aller au-delà de leurs capacités de base et de traiter un plus large éventail de tâches.
 
-We have created a new repository [https://github.com/sigoden/llm-functions](https://github.com/sigoden/llm-functions) to help you make the most of this feature.
+Nous avons créé un nouveau dépôt [https://github.com/sigoden/llm-functions](https://github.com/sigoden/llm-functions) pour vous aider à tirer le meilleur parti de cette fonctionnalité.
 
-#### AI Tools & MCP
+#### Outils IA et MCP
 
-Integrate external tools to automate tasks, retrieve information, and perform actions directly within your workflow.
+Intégrez des outils externes pour automatiser des tâches, récupérer des informations et effectuer des actions directement dans votre flux de travail.
 
 ![aichat-tool](https://github.com/user-attachments/assets/7459a111-7258-4ef0-a2dd-624d0f1b4f92)
 
-#### AI Agents (CLI version of OpenAI GPTs)
+#### Agents IA (version CLI des GPTs OpenAI)
 
-AI Agent = Instructions (Prompt) + Tools (Function Callings) + Documents (RAG).
+Agent IA = Instructions (consigne) + Outils (appels de fonctions) + Documents (RAG).
 
 ![aichat-agent](https://github.com/user-attachments/assets/0b7e687d-e642-4e8a-b1c1-d2d9b2da2b6b)
 
-### Local Server Capabilities
+### Capacités de serveur local
 
-AIChat includes a lightweight built-in HTTP server for easy deployment.
+AIChat inclut un serveur HTTP léger intégré pour un déploiement facile.
 
 ```
 $ aichat --serve
@@ -118,11 +120,11 @@ LLM Playground:       http://127.0.0.1:8000/playground
 LLM Arena:            http://127.0.0.1:8000/arena?num=2
 ```
 
-#### Proxy LLM APIs
+#### Proxy des API LLM
 
-The LLM Arena is a web-based platform where you can compare different LLMs side-by-side. 
+LLM Arena est une plateforme web où vous pouvez comparer différents LLM côte à côte.
 
-Test with curl:
+Tester avec curl :
 
 ```sh
 curl -X POST -H "Content-Type: application/json" -d '{
@@ -134,39 +136,39 @@ curl -X POST -H "Content-Type: application/json" -d '{
 
 #### LLM Playground
 
-A web application to interact with supported LLMs directly from your browser.
+Une application web pour interagir avec les LLM pris en charge directement depuis votre navigateur.
 
 ![aichat-llm-playground](https://github.com/user-attachments/assets/aab1e124-1274-4452-b703-ef15cda55439)
 
 #### LLM Arena
 
-A web platform to compare different LLMs side-by-side.
+Une plateforme web pour comparer différents LLM côte à côte.
 
 ![aichat-llm-arena](https://github.com/user-attachments/assets/edabba53-a1ef-4817-9153-38542ffbfec6)
 
-## Custom Themes
+## Thèmes personnalisés
 
-AIChat supports custom dark and light themes, which highlight response text and code blocks.
+AIChat prend en charge des thèmes sombres et clairs personnalisés, qui mettent en valeur le texte des réponses et les blocs de code.
 
 ![aichat-themes](https://github.com/sigoden/aichat/assets/4012553/29fa8b79-031e-405d-9caa-70d24fa0acf8)
 
 ## Documentation
 
-- [Chat-REPL Guide](https://github.com/sigoden/aichat/wiki/Chat-REPL-Guide)
-- [Command-Line Guide](https://github.com/sigoden/aichat/wiki/Command-Line-Guide)
-- [Role Guide](https://github.com/sigoden/aichat/wiki/Role-Guide)
-- [Macro Guide](https://github.com/sigoden/aichat/wiki/Macro-Guide)
-- [RAG Guide](https://github.com/sigoden/aichat/wiki/RAG-Guide)
-- [Environment Variables](https://github.com/sigoden/aichat/wiki/Environment-Variables)
-- [Configuration Guide](https://github.com/sigoden/aichat/wiki/Configuration-Guide)
-- [Custom Theme](https://github.com/sigoden/aichat/wiki/Custom-Theme)
-- [Custom REPL Prompt](https://github.com/sigoden/aichat/wiki/Custom-REPL-Prompt)
+- [Guide Chat-REPL](https://github.com/sigoden/aichat/wiki/Chat-REPL-Guide)
+- [Guide ligne de commande](https://github.com/sigoden/aichat/wiki/Command-Line-Guide)
+- [Guide des rôles](https://github.com/sigoden/aichat/wiki/Role-Guide)
+- [Guide des macros](https://github.com/sigoden/aichat/wiki/Macro-Guide)
+- [Guide RAG](https://github.com/sigoden/aichat/wiki/RAG-Guide)
+- [Variables d’environnement](https://github.com/sigoden/aichat/wiki/Environment-Variables)
+- [Guide de configuration](https://github.com/sigoden/aichat/wiki/Configuration-Guide)
+- [Thème personnalisé](https://github.com/sigoden/aichat/wiki/Custom-Theme)
+- [Invite REPL personnalisée](https://github.com/sigoden/aichat/wiki/Custom-REPL-Prompt)
 - [FAQ](https://github.com/sigoden/aichat/wiki/FAQ)
 
-## License
+## Licence
 
 Copyright (c) 2023-2025 aichat-developers.
 
-AIChat is made available under the terms of either the MIT License or the Apache License 2.0, at your option.
+AIChat est mis à disposition selon les termes de la licence MIT ou de la licence Apache 2.0, à votre choix.
 
-See the LICENSE-APACHE and LICENSE-MIT files for license details.
+Voir les fichiers LICENSE-APACHE et LICENSE-MIT pour les détails de licence.

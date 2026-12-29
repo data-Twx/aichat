@@ -226,7 +226,7 @@ pub async fn gemini_chat_completions_streaming(
                 .as_str()
                 .or_else(|| data["candidates"][0]["finishReason"].as_str())
             {
-                bail!("Blocked due to safety")
+                bail!("Bloqué pour raisons de sécurité")
             }
 
             Ok(())
@@ -244,7 +244,7 @@ async fn embeddings(builder: RequestBuilder, _model: &Model) -> Result<Embedding
         catch_error(&data, status.as_u16())?;
     }
     let res_body: EmbeddingsResBody =
-        serde_json::from_value(data).context("Invalid embeddings data")?;
+        serde_json::from_value(data).context("Données d’embeddings invalides")?;
     let output = res_body
         .predictions
         .into_iter()
@@ -291,9 +291,9 @@ fn gemini_extract_chat_completions_text(data: &Value) -> Result<ChatCompletionsO
             .as_str()
             .or_else(|| data["candidates"][0]["finishReason"].as_str())
         {
-            bail!("Blocked due to safety")
+            bail!("Bloqué pour raisons de sécurité")
         } else {
-            bail!("Invalid response data: {data}");
+            bail!("Données de réponse invalides : {data}");
         }
     }
     let output = ChatCompletionsOutput {
@@ -455,10 +455,10 @@ pub async fn prepare_gcloud_access_token(
     if !is_valid_access_token(client_name) {
         let (token, expires_in) = fetch_access_token(client, adc_file)
             .await
-            .with_context(|| "Failed to fetch access token")?;
+            .with_context(|| "Échec de la récupération du jeton d’accès")?;
         let expires_at = Utc::now()
             + Duration::try_seconds(expires_in)
-                .ok_or_else(|| anyhow!("Failed to parse expires_in of access_token"))?;
+                .ok_or_else(|| anyhow!("Échec de l’analyse de expires_in du jeton d’accès"))?;
         set_access_token(client_name, token, expires_at.timestamp())
     }
     Ok(())
@@ -484,7 +484,7 @@ async fn fetch_access_token(
     } else if let Some(err_msg) = value["error_description"].as_str() {
         bail!("{err_msg}")
     } else {
-        bail!("Invalid response data: {value}")
+        bail!("Données de réponse invalides : {value}")
     }
 }
 
@@ -493,7 +493,7 @@ async fn load_adc(file: &Option<String>) -> Result<Value> {
         .as_ref()
         .map(PathBuf::from)
         .or_else(default_adc_file)
-        .ok_or_else(|| anyhow!("No application_default_credentials.json"))?;
+        .ok_or_else(|| anyhow!("Aucun fichier application_default_credentials.json"))?;
     let data = tokio::fs::read_to_string(adc_file).await?;
     let data: Value = serde_json::from_str(&data)?;
     if let (Some(client_id), Some(client_secret), Some(refresh_token)) = (
@@ -508,7 +508,7 @@ async fn load_adc(file: &Option<String>) -> Result<Value> {
             "grant_type": "refresh_token",
         }))
     } else {
-        bail!("Invalid application_default_credentials.json")
+        bail!("Fichier application_default_credentials.json invalide")
     }
 }
 

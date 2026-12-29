@@ -28,10 +28,10 @@ mod internal {
         let encoded = STANDARD.encode(text);
         let seq = format!("\x1b]52;c;{encoded}\x07");
         if let Err(e) = std::io::Write::write_all(&mut std::io::stdout(), seq.as_bytes()) {
-            return Err(anyhow::anyhow!("Failed to send OSC52 sequence").context(e));
+            return Err(anyhow::anyhow!("Échec de l’envoi de la séquence OSC52").context(e));
         }
         if let Err(e) = std::io::Write::flush(&mut std::io::stdout()) {
-            return Err(anyhow::anyhow!("Failed to flush OSC52 sequence").context(e));
+            return Err(anyhow::anyhow!("Échec de l’envoi final de la séquence OSC52").context(e));
         }
         Ok(())
     }
@@ -40,10 +40,10 @@ mod internal {
 #[cfg(any(target_os = "android", target_os = "emscripten"))]
 mod internal {
     pub fn set_text(_text: &str) -> anyhow::Result<()> {
-        Err(anyhow::anyhow!("No clipboard available"))
+        Err(anyhow::anyhow!("Aucun presse-papiers disponible"))
     }
 }
 
 pub fn set_text(text: &str) -> anyhow::Result<()> {
-    internal::set_text(text).context("Failed to copy")
+    internal::set_text(text).context("Échec de la copie")
 }

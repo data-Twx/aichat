@@ -25,7 +25,7 @@ pub fn eval_tool_calls(config: &GlobalConfig, mut calls: Vec<ToolCall>) -> Resul
     }
     calls = ToolCall::dedup(calls);
     if calls.is_empty() {
-        bail!("The request was aborted because an infinite loop of function calls was detected.")
+        bail!("La requête a été interrompue car une boucle infinie d’appels de fonctions a été détectée.")
     }
     let mut is_all_null = true;
     for call in calls {
@@ -65,7 +65,7 @@ impl Functions {
         let declarations: Vec<FunctionDeclaration> = if declarations_path.exists() {
             let ctx = || {
                 format!(
-                    "Failed to load functions at {}",
+                    "Échec du chargement des fonctions à {}",
                     declarations_path.display()
                 )
             };
@@ -180,12 +180,12 @@ impl ToolCall {
             self.arguments.clone()
         } else if let Some(arguments) = self.arguments.as_str() {
             let arguments: Value = serde_json::from_str(arguments).map_err(|_| {
-                anyhow!("The call '{call_name}' has invalid arguments: {arguments}")
+                anyhow!("L’appel '{call_name}' a des arguments invalides : {arguments}")
             })?;
             arguments
         } else {
             bail!(
-                "The call '{call_name}' has invalid arguments: {}",
+                "L’appel '{call_name}' a des arguments invalides : {}",
                 self.arguments
             );
         };
@@ -240,7 +240,7 @@ impl ToolCall {
                 vec![],
                 Default::default(),
             )),
-            false => bail!("Unexpected call: {function_name} {}", self.arguments),
+            false => bail!("Appel inattendu : {function_name} {}", self.arguments),
         }
     }
 }
@@ -260,7 +260,7 @@ pub fn run_llm_function(
         }
     }
     bin_dirs.push(Config::functions_bin_dir());
-    let current_path = std::env::var("PATH").context("No PATH environment variable")?;
+    let current_path = std::env::var("PATH").context("Variable d’environnement PATH absente")?;
     let prepend_path = bin_dirs
         .iter()
         .map(|v| format!("{}{PATH_SEP}", v.display()))
@@ -277,14 +277,14 @@ pub fn run_llm_function(
         println!("{}", dimmed_text(&prompt));
     }
     let exit_code = run_command(&cmd_name, &cmd_args, Some(envs))
-        .map_err(|err| anyhow!("Unable to run {cmd_name}, {err}"))?;
+        .map_err(|err| anyhow!("Impossible d’exécuter {cmd_name}, {err}"))?;
     if exit_code != 0 {
-        bail!("Tool call exit with {exit_code}");
+        bail!("L’appel d’outil s’est terminé avec {exit_code}");
     }
     let mut output = None;
     if temp_file.exists() {
         let contents =
-            fs::read_to_string(temp_file).context("Failed to retrieve tool call output")?;
+            fs::read_to_string(temp_file).context("Échec de la récupération de la sortie de l’appel d’outil")?;
         if !contents.is_empty() {
             output = Some(contents);
         }

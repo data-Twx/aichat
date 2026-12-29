@@ -18,7 +18,7 @@ pub fn read_single_key(valid_chars: &[char], default: char, prompt: &str) -> Res
         {
             match code {
                 KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => {
-                    break Err(anyhow::anyhow!("Interrupted"));
+                    break Err(anyhow::anyhow!("Interrompu"));
                 }
                 KeyCode::Char(c) => {
                     if valid_chars.contains(&c) {

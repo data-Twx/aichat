@@ -61,7 +61,7 @@ pub trait Client: Sync + Send {
         let client = builder
             .connect_timeout(Duration::from_secs(timeout))
             .build()
-            .with_context(|| "Failed to build client")?;
+            .with_context(|| "Échec de la création du client")?;
         Ok(client)
     }
 
@@ -74,7 +74,7 @@ pub trait Client: Sync + Send {
         let data = input.prepare_completion_data(self.model(), false)?;
         self.chat_completions_inner(&client, data)
             .await
-            .with_context(|| "Failed to call chat-completions api")
+            .with_context(|| "Échec de l’appel à l’API chat-completions")
     }
 
     async fn chat_completions_streaming(
@@ -96,7 +96,7 @@ pub trait Client: Sync + Send {
                 self.chat_completions_streaming_inner(&client, handler, data).await
             } => {
                 handler.done();
-                ret.with_context(|| "Failed to call chat-completions api")
+                ret.with_context(|| "Échec de l’appel à l’API chat-completions")
             }
             _ = wait_abort_signal(&abort_signal) => {
                 handler.done();
@@ -109,14 +109,14 @@ pub trait Client: Sync + Send {
         let client = self.build_client()?;
         self.embeddings_inner(&client, data)
             .await
-            .context("Failed to call embeddings api")
+            .context("Échec de l’appel à l’API embeddings")
     }
 
     async fn rerank(&self, data: &RerankData) -> Result<RerankOutput> {
         let client = self.build_client()?;
         self.rerank_inner(&client, data)
             .await
-            .context("Failed to call rerank api")
+            .context("Échec de l’appel à l’API rerank")
     }
 
     async fn chat_completions_inner(
@@ -137,7 +137,7 @@ pub trait Client: Sync + Send {
         _client: &ReqwestClient,
         _data: &EmbeddingsData,
     ) -> Result<EmbeddingsOutput> {
-        bail!("The client doesn't support embeddings api")
+        bail!("Le client ne prend pas en charge l’API embeddings")
     }
 
     async fn rerank_inner(
@@ -145,7 +145,7 @@ pub trait Client: Sync + Send {
         _client: &ReqwestClient,
         _data: &RerankData,
     ) -> Result<RerankOutput> {
-        bail!("The client doesn't support rerank api")
+        bail!("Le client ne prend pas en charge l’API rerank")
     }
 
     fn request_builder(
@@ -452,7 +452,7 @@ pub async fn call_chat_completions_streaming(
     );
 
     if handler.abort().aborted() {
-        bail!("Aborted.");
+        bail!("Interrompu.");
     }
 
     render_ret?;
@@ -475,19 +475,19 @@ pub async fn call_chat_completions_streaming(
 }
 
 pub fn noop_prepare_embeddings<T>(_client: &T, _data: &EmbeddingsData) -> Result<RequestData> {
-    bail!("The client doesn't support embeddings api")
+    bail!("Le client ne prend pas en charge l’API embeddings")
 }
 
 pub async fn noop_embeddings(_builder: RequestBuilder, _model: &Model) -> Result<EmbeddingsOutput> {
-    bail!("The client doesn't support embeddings api")
+    bail!("Le client ne prend pas en charge l’API embeddings")
 }
 
 pub fn noop_prepare_rerank<T>(_client: &T, _data: &RerankData) -> Result<RequestData> {
-    bail!("The client doesn't support rerank api")
+    bail!("Le client ne prend pas en charge l’API rerank")
 }
 
 pub async fn noop_rerank(_builder: RequestBuilder, _model: &Model) -> Result<RerankOutput> {
-    bail!("The client doesn't support rerank api")
+    bail!("Le client ne prend pas en charge l’API rerank")
 }
 
 pub fn catch_error(data: &Value, status: u16) -> Result<()> {
@@ -529,7 +529,7 @@ pub fn catch_error(data: &Value, status: u16) -> Result<()> {
     } else if let Some(message) = data["message"].as_str() {
         bail!("{message}");
     }
-    bail!("Invalid response data: {data} (status: {status})");
+    bail!("Données de réponse invalides : {data} (statut : {status})");
 }
 
 pub fn json_str_from_map<'a>(
@@ -607,7 +607,7 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
         .collect::<Vec<_>>();
     }
     if model_names.is_empty() {
-        bail!("No models");
+        bail!("Aucun modèle");
     }
     let models: Vec<Value> = model_names
         .iter()
@@ -644,7 +644,7 @@ async fn set_client_models_config(client_config: &mut Value, client: &str) -> Re
 
 fn select_model(model_names: Vec<String>) -> Result<String> {
     if model_names.is_empty() {
-        bail!("No models");
+        bail!("Aucun modèle");
     }
     let model = if model_names.len() == 1 {
         model_names[0].clone()
