@@ -63,6 +63,20 @@ impl Input {
         let loaders = config.read().document_loaders.clone();
         let (raw_paths, local_paths, remote_urls, external_cmds, protocol_paths, with_last_reply) =
             resolve_paths(&loaders, paths)?;
+        {
+            let cfg = config.read();
+            for local_path in &local_paths {
+                cfg.perm_guard_read(std::path::Path::new(local_path))?;
+            }
+            if cfg.perm_level() != "rwx-"
+                && (!external_cmds.is_empty() || !protocol_paths.is_empty())
+            {
+                bail!(
+                    "Commandes externes et chargeurs refusés par .perm ({}) : accès complet (rwx-) requis",
+                    cfg.perm_level()
+                );
+            }
+        }
         let mut last_reply = None;
         let (documents, medias, data_urls) = load_documents(
             &loaders,

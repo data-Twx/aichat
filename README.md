@@ -1,174 +1,149 @@
-# AIChat : outil CLI LLM tout-en-un (adaptation française)
+# AIChat Code (`aichat-code`)
 
-[![CI](https://github.com/sigoden/aichat/actions/workflows/ci.yaml/badge.svg)](https://github.com/sigoden/aichat/actions/workflows/ci.yaml)
-[![Crates](https://img.shields.io/crates/v/aichat.svg)](https://crates.io/crates/aichat)
-[![Discord](https://img.shields.io/discord/1226737085453701222?label=Discord)](https://discord.gg/mr3ZZUB9hG)
+Fork français non officiel d’[AIChat 0.30.0](https://github.com/sigoden/aichat) (auteur amont : [sigoden](https://github.com/sigoden)), repensé pour le **développement assisté par agents** dans un **TUI plein écran** inspiré d’[OpenCode](https://opencode.ai).
 
-> Adaptation française non officielle du projet [sigoden/aichat](https://github.com/sigoden/aichat) (version 0.30.0), publiée sous la même licence MIT/Apache-2.0. L’interface, l’aide CLI, les messages du REPL et la documentation sont traduits en français.
+Le binaire s’appelle **`aichat-code`**. L’interface, les messages et la documentation sont en français. Les identifiants techniques (options CLI, noms des commandes `.…`, clés de configuration) restent compatibles avec AIChat.
 
-AIChat est un outil CLI LLM tout-en-un proposant un assistant shell, des modes CMD et REPL, le RAG, des outils et agents IA, et bien plus encore.
+> Dépôt du fork : [data-Twx/aichat](https://github.com/data-Twx/aichat) · Projet amont : [sigoden/aichat](https://github.com/sigoden/aichat)
+
+![TUI AIChat Code](assets/tui.png)
+
+## Ce que ce fork ajoute
+
+| Domaine | Apport du fork |
+|---|---|
+| **TUI unique** | Le chat interactif est un TUI plein écran : colonne gauche (dossier courant, RAG installés, sessions), onglets de sessions, historique coloré, saisie pleine largeur. |
+| **Sessions** | Reprise d’une session là où elle s’était arrêtée, dans des onglets (`Alt+0..9`), création d’une nouvelle session avec `Ctrl+T`. |
+| **Agents simplifiés** | `.agent new <nom> <consigne>` crée, sauvegarde et active un agent en une ligne. Il hérite des outils du rôle actif : avec `.role %code%`, il reçoit `use_tools: all`. |
+| **Outils fichiers intégrés** | `fs_read`, `fs_write`, `fs_edit`, `fs_list` exécutés par AIChat Code lui-même, sans script externe. |
+| **Permissions `.perm`** | Niveaux `r--` (lecture seule), `rw-` (lecture/écriture dans le répertoire courant), `rwx-` (accès complet). |
+| **ChatGPT Plus/Pro en OAuth** | Fournisseur `chatgpt` avec connexion OAuth (`aichat-code --chatgpt-login`), jetons stockés en `0600` et rafraîchis automatiquement, catalogue de modèles récupéré selon le compte. |
+| **Génération de code** | `.codefile "<description>"` écrit un ou plusieurs fichiers dans le répertoire courant ; les agents équipés de `fs_write`/`fs_edit` créent et modifient des projets complets. |
+| **Confort** | `.tools`, `.rags`, `.cd`, `.help role`, sélecteurs interactifs pour `.role`, `.model`, `.rags`, `.agent`, messages et aides en français. |
 
 ## Installation
 
-### Gestionnaires de paquets
+Prérequis : [Rust et Cargo](https://rust-lang.org/tools/install/).
 
-- **Développeurs Rust :** `cargo install aichat`
-- **Utilisateurs Homebrew/Linuxbrew :** `brew install aichat`
-- **Utilisateurs Pacman :** `pacman -S aichat`
-- **Utilisateurs Windows Scoop :** `scoop install aichat`
-- **Utilisateurs Android Termux :** `pkg install aichat`
-
-### Binaires précompilés
-
-Téléchargez les binaires précompilés pour macOS, Linux et Windows depuis les [versions GitHub](https://github.com/sigoden/aichat/releases), extrayez-les et ajoutez le binaire `aichat` à votre `$PATH`.
-
-## Fonctionnalités
-
-### Multi-fournisseurs
-
-Intégrez facilement plus de 20 fournisseurs LLM majeurs via une interface unifiée : OpenAI, Claude, Gemini (Google AI Studio), Ollama, Groq, Azure-OpenAI, VertexAI, Bedrock, Github Models, Mistral, Deepseek, AI21, XAI Grok, Cohere, Perplexity, Cloudflare, OpenRouter, Ernie, Qianwen, Moonshot, ZhipuAI, MiniMax, Deepinfra, VoyageAI et tout fournisseur compatible OpenAI.
-
-### Mode CMD
-
-Découvrez les fonctionnalités puissantes en ligne de commande du mode CMD d’AIChat.
-
-![aichat-cmd](https://github.com/user-attachments/assets/6c58c549-1564-43cf-b772-e1c9fe91d19c)
-
-### Mode REPL
-
-Profitez d’un chat interactif en REPL avec complétion par tabulation, saisie multi-lignes, recherche dans l’historique, raccourcis configurables et invites REPL personnalisées.
-
-![aichat-repl](https://github.com/user-attachments/assets/218fab08-cdae-4c3b-bcf8-39b6651f1362)
-
-### Assistant shell
-
-Améliorez votre efficacité en ligne de commande. Décrivez vos tâches en langage naturel et laissez AIChat les transformer en commandes shell précises. AIChat s’adapte intelligemment à votre système d’exploitation et à votre shell.
-
-![aichat-execute](https://github.com/user-attachments/assets/0c77e901-0da2-4151-aefc-a2af96bbb004)
-
-### Entrées multi-formats
-
-Acceptez diverses formes d’entrée : stdin, fichiers et dossiers locaux, URL distantes, pour une manipulation souple des données.
-
-| Entrée             | CMD                                  | REPL                             |
-| ------------------ | ------------------------------------ | -------------------------------- |
-| CMD                | `aichat bonjour`                     |                                  |
-| STDIN              | `cat data.txt \| aichat`             |                                  |
-| Dernière réponse   |                                      | `.file %%`                       |
-| Fichiers locaux    | `aichat -f image.png -f data.txt`    | `.file image.png data.txt`       |
-| Dossiers locaux    | `aichat -f dir/`                     | `.file dir/`                     |
-| URL distantes      | `aichat -f https://example.com`      | `.file https://example.com`      |
-| Commandes externes | ```aichat -f '`git diff`'```         | ```.file `git diff` ```          |
-| Entrées combinées  | `aichat -f dir/ -f data.txt expliquer` | `.file dir/ data.txt -- expliquer` |
-
-### Rôle
-
-Personnalisez des rôles pour adapter le comportement du LLM, améliorer l’efficacité des interactions et la productivité.
-
-![aichat-role](https://github.com/user-attachments/assets/023df6d2-409c-40bd-ac93-4174fd72f030)
-
-> Un rôle comprend une consigne et une configuration de modèle.
-
-### Session
-
-Maintenez des conversations conscientes du contexte grâce aux sessions, pour une continuité des interactions.
-
-![aichat-session](https://github.com/user-attachments/assets/56583566-0f43-435f-95b3-730ae55df031)
-
-> Le côté gauche utilise une session, le côté droit n’en utilise pas.
-
-### Macro
-
-Rationalisez les tâches répétitives en combinant une série de commandes REPL dans une macro personnalisée.
-
-![aichat-macro](https://github.com/user-attachments/assets/23c2a08f-5bd7-4bf3-817c-c484aa74a651)
-
-### RAG
-
-Intégrez des documents externes à vos conversations LLM pour des réponses plus précises et contextuellement pertinentes.
-
-![aichat-rag](https://github.com/user-attachments/assets/359f0cb8-ee37-432f-a89f-96a2ebab01f6)
-
-### Appel de fonctions
-
-L’appel de fonctions amplifie les LLM en les connectant à des outils et sources de données externes. Cela ouvre un champ de possibilités, permettant aux LLM d’aller au-delà de leurs capacités de base et de traiter un plus large éventail de tâches.
-
-Nous avons créé un nouveau dépôt [https://github.com/sigoden/llm-functions](https://github.com/sigoden/llm-functions) pour vous aider à tirer le meilleur parti de cette fonctionnalité.
-
-#### Outils IA et MCP
-
-Intégrez des outils externes pour automatiser des tâches, récupérer des informations et effectuer des actions directement dans votre flux de travail.
-
-![aichat-tool](https://github.com/user-attachments/assets/7459a111-7258-4ef0-a2dd-624d0f1b4f92)
-
-#### Agents IA (version CLI des GPTs OpenAI)
-
-Agent IA = Instructions (consigne) + Outils (appels de fonctions) + Documents (RAG).
-
-![aichat-agent](https://github.com/user-attachments/assets/0b7e687d-e642-4e8a-b1c1-d2d9b2da2b6b)
-
-### Capacités de serveur local
-
-AIChat inclut un serveur HTTP léger intégré pour un déploiement facile.
-
-```
-$ aichat --serve
-Chat Completions API: http://127.0.0.1:8000/v1/chat/completions
-Embeddings API:       http://127.0.0.1:8000/v1/embeddings
-Rerank API:           http://127.0.0.1:8000/v1/rerank
-LLM Playground:       http://127.0.0.1:8000/playground
-LLM Arena:            http://127.0.0.1:8000/arena?num=2
+```bash
+git clone git@github.com:data-Twx/aichat.git
+cd aichat
+cargo install --locked --path .
+aichat-code --version
 ```
 
-#### Proxy des API LLM
+Le binaire est installé dans `~/.cargo/bin/aichat-code` (vérifiez que `~/.cargo/bin` est dans votre `$PATH`).
 
-LLM Arena est une plateforme web où vous pouvez comparer différents LLM côte à côte.
+Configuration : `~/.config/aichat-code/config.yaml` pour une nouvelle installation, ou reprise automatique du dossier historique `~/.config/aichat/config.yaml` s’il existe déjà (les variables d’environnement `AICHAT_*`, dont `AICHAT_CONFIG_DIR`, restent compatibles).
 
-Tester avec curl :
+## Démarrage rapide avec ChatGPT (OAuth)
 
-```sh
-curl -X POST -H "Content-Type: application/json" -d '{
-  "model":"claude:claude-3-5-sonnet-20240620",
-  "messages":[{"role":"user","content":"hello"}], 
-  "stream":true
-}' http://127.0.0.1:8000/v1/chat/completions
+```bash
+aichat-code --chatgpt-login
+aichat-code
 ```
 
-#### LLM Playground
+`--chatgpt-login` ouvre le navigateur pour la connexion OAuth, récupère un code sur `127.0.0.1:1455`, puis enregistre les jetons dans `<dossier de config>/chatgpt-auth.json` (créé directement en `0600`). Les jetons sont rafraîchis automatiquement.
 
-Une application web pour interagir avec les LLM pris en charge directement depuis votre navigateur.
+Exemple de `config.yaml` minimal :
 
-![aichat-llm-playground](https://github.com/user-attachments/assets/aab1e124-1274-4452-b703-ef15cda55439)
+```yaml
+model: "chatgpt:gpt-6-luna"
+save_session: true
 
-#### LLM Arena
+clients:
+  - type: chatgpt
+    models:
+      - name: gpt-6-luna
+        supports_function_calling: true
+```
 
-Une plateforme web pour comparer différents LLM côte à côte.
+`aichat-code --list-models` affiche le catalogue du fournisseur ; `aichat-code --model chatgpt:gpt-6-luna` ou `.model` dans le TUI permettent de choisir un modèle parmi ceux du compte. La liste exacte dépend de l’abonnement et du compte.
 
-![aichat-llm-arena](https://github.com/user-attachments/assets/edabba53-a1ef-4817-9153-38542ffbfec6)
+## Le TUI en action
 
-## Thèmes personnalisés
+### Créer un agent et voir ses outils
 
-AIChat prend en charge des thèmes sombres et clairs personnalisés, qui mettent en valeur le texte des réponses et les blocs de code.
+![Création d’un agent dans le TUI](assets/demo-agent.gif)
 
-![aichat-themes](https://github.com/sigoden/aichat/assets/4012553/29fa8b79-031e-405d-9caa-70d24fa0acf8)
+Dans le TUI :
 
-## Documentation
+1. `.role` (ou `.role <nom>`) choisit un rôle. Ici `%code%`.
+2. `.agent new dev Tu es un agent de développement…` crée, enregistre et active l’agent `dev`. Comme le rôle actif est `%code%`, l’agent hérite de tous les outils (`use_tools: all`).
+3. `.tools` affiche les outils disponibles pour le rôle ou l’agent actif : `fs_read`, `fs_write`, `fs_edit`, `fs_list`.
 
-- [Guide Chat-REPL](https://github.com/sigoden/aichat/wiki/Chat-REPL-Guide)
-- [Guide ligne de commande](https://github.com/sigoden/aichat/wiki/Command-Line-Guide)
-- [Guide des rôles](https://github.com/sigoden/aichat/wiki/Role-Guide)
-- [Guide des macros](https://github.com/sigoden/aichat/wiki/Macro-Guide)
-- [Guide RAG](https://github.com/sigoden/aichat/wiki/RAG-Guide)
-- [Variables d’environnement](https://github.com/sigoden/aichat/wiki/Environment-Variables)
-- [Guide de configuration](https://github.com/sigoden/aichat/wiki/Configuration-Guide)
-- [Thème personnalisé](https://github.com/sigoden/aichat/wiki/Custom-Theme)
-- [Invite REPL personnalisée](https://github.com/sigoden/aichat/wiki/Custom-REPL-Prompt)
-- [FAQ](https://github.com/sigoden/aichat/wiki/FAQ)
+Les outils sont aussi activables à la main dans la configuration de l’agent (`agents/<nom>/config.yaml`) :
 
-## Licence
+```yaml
+use_tools: fs_read,fs_list,fs_write,fs_edit
+```
 
-Copyright (c) 2023-2025 aichat-developers.
+### Créer une application avec l’agent
 
-AIChat est mis à disposition selon les termes de la licence MIT ou de la licence Apache 2.0, à votre choix.
+![Agent qui crée une calculatrice Rust](assets/demo-calculatrice.gif)
 
-Voir les fichiers LICENSE-APACHE et LICENSE-MIT pour les détails de licence.
+Exemple de demande :
+
+```text
+Crée une calculatrice Rust en ligne de commande avec Cargo.toml et src/main.rs :
+menu, addition, soustraction, multiplication, division, division par zéro gérée.
+```
+
+L’agent appelle `fs_write` pour créer `Cargo.toml` et `src/main.rs` ; le TUI affiche les fichiers modifiés et la réponse du modèle. Le projet généré dans la démo compile et se lance avec `cargo run` dans son dossier. Les écritures restent contrôlées par le niveau `.perm` actif.
+
+### Sessions et onglets
+
+![Sessions et onglets dans le TUI](assets/demo-sessions.gif)
+
+- `Ctrl+T` crée une nouvelle session (nom proposé automatiquement, modifiable).
+- `Alt+1`…`Alt+9` rouvre la session correspondante et restaure son historique ; `Alt+0` revient à l’état sans session.
+- Les onglets et la colonne gauche indiquent la session active, les sessions sauvegardées, le dossier courant et les RAG installés.
+
+## Commandes utiles du TUI
+
+| Commande | Effet |
+|---|---|
+| `.help` / `.help role` | Aide générale / aide adaptée au rôle actif (consigne et actions utiles) |
+| `.role [nom]` | Sélection interactive ou changement de rôle |
+| `.agent` / `.agent new <nom> <consigne>` | Sélecteur d’agent / création, sauvegarde et activation immédiates |
+| `.tools` | Liste locale des outils configurés pour le rôle ou l’agent actif |
+| `.model [nom]` | Sélecteur de modèle ou choix direct |
+| `.session <nom>` / `.exit session` | Ouvrir/créer une session ou la quitter |
+| `.rags [nom]` / `.rag [nom]` | Choisir un RAG existant / initialiser ou ouvrir un RAG |
+| `.perm [r--\|rw-\|rwx-]` | Afficher ou régler le niveau de permissions |
+| `.cd <chemin>` | Changer le dossier de travail courant |
+| `.codefile "<description>"` | Générer un ou plusieurs fichiers dans le dossier courant |
+| `.file <fichier\|dossier\|url\|commande>` | Joindre des entrées au prochain message |
+| `.info`, `.set`, `.delete`, `.copy`, `.continue`, `.regenerate`, `.exit` | Commandes AIChat habituelles |
+
+Raccourcis : `Entrée` envoyer · `Échap` ou `Ctrl+D` quitter · `Ctrl+P` palette de commandes · `Ctrl+T` nouvelle session · `Alt+0..9` onglets · `Tab` compléter une commande · `PgUp`/`PgDn`/`Home`/`End` parcourir l’historique. Dans le TUI, une ligne commençant par `.` est exécutée comme commande AIChat, pas envoyée au modèle ; `/help` et `help` sont acceptés comme raccourcis vers `.help`.
+
+## Niveaux de permissions `.perm`
+
+| Niveau | Portée |
+|---|---|
+| `r--` | Lecture seule dans le répertoire courant (le dossier de config d’AIChat Code et le dossier temporaire restent accessibles) |
+| `rw-` | Lecture et écriture dans le répertoire courant |
+| `rwx-` | Accès complet, partout sur le système de fichiers (niveau par défaut, comportement historique) |
+
+Le niveau peut être réglé par `.perm <niveau>`, `.set perm_level <niveau>`, la clé `perm_level` de `config.yaml` ou la variable `AICHAT_PERM_LEVEL`. Les contrôles couvrent les lectures `.file`/`-f`, les écritures d’édition, `.codefile` et les arguments de chemin des outils d’agent. Un outil externe personnalisé reste responsable de ses propres contrôles d’accès : `.perm` n’est pas un bac à sable système.
+
+## Fonctionnalités héritées d’AIChat
+
+- **Multi-fournisseurs** : `openai`, `openai-compatible` (Ollama, Mistral, Groq, DeepSeek, OpenRouter…), `claude`, `gemini`, `cohere`, `azure-openai`, `vertexai`, `bedrock`, et `chatgpt` (ajout du fork).
+- **Modes** : TUI interactive par défaut, commande directe (`aichat-code "question"`), exécution shell en langage naturel (`aichat-code -e "…"`), rôle code (`-c`).
+- **Entrées multiples** : fichiers, dossiers, URL, sortie de commande avec backticks, stdin.
+- **Rôles, sessions, macros, RAG, appels de fonctions et agents** : voir `.help` et les commandes ci-dessus.
+- **Serveur local** : `aichat-code --serve` expose les API Chat Completions, Embeddings, Rerank et les interfaces web Playground/Arena.
+- **Thèmes** : thèmes sombre/clair personnalisables (`highlight`, `theme`, `light_theme`).
+
+## Vérifications du fork
+
+- `cargo test --locked --offline` : 27 tests unitaires (dont outils `fs_*`, permissions `.perm`, parsing `.codefile` multi-fichiers, présentation et couleurs du TUI, jetons OAuth créés en `0600`).
+- Démonstrations vérifiées en réel sur ce fork : agent `dev` créé depuis le TUI, calculatrice Rust générée puis compilée, session reprise dans un onglet. Les captures utilisent un dossier et des noms de sessions synthétiques.
+
+## Licence et crédits
+
+Copyright (c) 2023-2025 aichat-developers. Adaptation française et modifications : contributeurs du fork [data-Twx/aichat](https://github.com/data-Twx/aichat).
+
+AIChat est distribué sous licence MIT ou Apache 2.0, au choix. Voir [LICENSE-APACHE](LICENSE-APACHE) et [LICENSE-MIT](LICENSE-MIT).

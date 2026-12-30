@@ -1,12 +1,12 @@
 [package]
-name = "aichat"
+name = "aichat-code"
 version = "0.30.0"
 edition = "2021"
 authors = ["sigoden <sigoden@gmail.com>"]
-description = "Outil CLI LLM tout-en-un (adaptation française)"
+description = "AIChat Code — fork français d’AIChat 0.30.0, TUI et agents de développement"
 license = "MIT OR Apache-2.0"
-homepage = "https://github.com/sigoden/aichat"
-repository = "https://github.com/sigoden/aichat"
+homepage = "https://github.com/data-Twx/aichat"
+repository = "https://github.com/data-Twx/aichat"
 categories = ["command-line-utilities"]
 keywords = ["chatgpt", "llm", "cli", "ai", "repl"]
 
@@ -35,6 +35,7 @@ nu-ansi-term = "0.50.0"
 async-trait = "0.1.74"
 textwrap = "0.16.0"
 ansi_colours = "1.2.2"
+rand = "0.9.0"
 reqwest-eventsource = "0.6.0"
 simplelog = "0.12.1"
 log = "0.4.20"
@@ -90,7 +91,6 @@ arboard = { version = "3.3.0", default-features = false }
 
 [dev-dependencies]
 pretty_assertions = "1.4.0"
-rand = "0.9.0"
 
 [profile.release]
 lto = true

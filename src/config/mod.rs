@@ -109,6 +109,7 @@ pub struct Config {
     pub stream: bool,
     pub save: bool,
     pub keybindings: String,
+    pub perm_level: String,
     pub editor: Option<String>,
     pub wrap: Option<String>,
     pub wrap_code: bool,
@@ -185,6 +186,7 @@ impl Default for Config {
             stream: true,
             save: false,
             keybindings: "emacs".into(),
+            perm_level: "rwx-".into(),
             editor: None,
             wrap: None,
             wrap_code: false,
@@ -288,12 +290,20 @@ impl Config {
 
     pub fn config_dir() -> PathBuf {
         if let Ok(v) = env::var(get_env_name("config_dir")) {
-            PathBuf::from(v)
-        } else if let Ok(v) = env::var("XDG_CONFIG_HOME") {
-            PathBuf::from(v).join(env!("CARGO_CRATE_NAME"))
+            return PathBuf::from(v);
+        }
+        let base = match env::var("XDG_CONFIG_HOME") {
+            Ok(v) => PathBuf::from(v),
+            Err(_) => dirs::config_dir().expect("Aucun dossier de configuration utilisateur"),
+        };
+        let current = base.join(crate::utils::APP_NAME);
+        let legacy = base.join("aichat");
+        if current.exists() {
+            current
+        } else if legacy.exists() {
+            legacy
         } else {
-            let dir = dirs::config_dir().expect("Aucun dossier de configuration utilisateur");
-            dir.join(env!("CARGO_CRATE_NAME"))
+            current
         }
     }
 
@@ -480,7 +490,7 @@ impl Config {
                 true => None,
                 false => Some(Config::local_path(&format!(
                     "{}.log",
-                    env!("CARGO_CRATE_NAME")
+                    crate::utils::APP_NAME
                 ))),
             },
         };
@@ -490,10 +500,11 @@ impl Config {
     pub fn edit_config(&self) -> Result<()> {
         let config_path = Self::config_file();
         let editor = self.editor()?;
+        self.perm_guard_write(&config_path)?;
         edit_file(&editor, &config_path)?;
         println!(
             "REMARQUE : pensez à redémarrer {} en cas de modification de '{}'",
-            env!("CARGO_CRATE_NAME"),
+            crate::utils::APP_NAME,
             config_path.display(),
         );
         Ok(())
@@ -524,10 +535,12 @@ impl Config {
     }
 
     pub fn extract_role(&self) -> Role {
-        if let Some(session) = self.session.as_ref() {
-            session.to_role()
-        } else if let Some(agent) = self.agent.as_ref() {
+        if let Some(agent) = self.agent.as_ref() {
+            // Un agent actif fournit sa consigne, son modèle et ses outils,
+            // y compris lorsqu’une session de conversation est ouverte.
             agent.to_role()
+        } else if let Some(session) = self.session.as_ref() {
+            session.to_role()
         } else if let Some(role) = self.role.as_ref() {
             role.clone()
         } else {
@@ -602,6 +615,7 @@ impl Config {
             ("stream", self.stream.to_string()),
             ("save", self.save.to_string()),
             ("keybindings", self.keybindings.clone()),
+            ("perm_level", self.perm_level().to_string()),
             ("wrap", wrap),
             ("wrap_code", self.wrap_code.to_string()),
             ("highlight", self.highlight.to_string()),
@@ -688,6 +702,9 @@ impl Config {
             "highlight" => {
                 let value = value.parse().with_context(|| "Valeur invalide")?;
                 config.write().highlight = value;
+            }
+            "perm_level" => {
+                config.write().set_perm_level(value)?;
             }
             _ => bail!("Clé inconnue '{key}'"),
         }
@@ -876,6 +893,211 @@ impl Config {
         self.use_role_obj(role)
     }
 
+    pub fn select_model(&mut self) -> Result<()> {
+        let models = list_models(self, ModelType::Chat);
+        let mut chatgpt_models: Vec<String> = models
+            .iter()
+            .filter(|m| m.client_name() == "chatgpt")
+            .map(|m| m.id().to_string())
+            .collect();
+        // Compléter avec le catalogue fournisseur intégré, même si la
+        // configuration ne déclare qu’un sous-ensemble des modèles.
+        if let Some(provider) = crate::client::ALL_PROVIDER_MODELS
+            .iter()
+            .find(|p| p.provider == "chatgpt")
+        {
+            for model in &provider.models {
+                if model.model_type != "chat" {
+                    continue;
+                }
+                let id = format!("chatgpt:{}", model.name);
+                if !chatgpt_models.contains(&id) {
+                    chatgpt_models.push(id);
+                }
+            }
+        }
+        let names = if chatgpt_models.is_empty() {
+            models.iter().map(|m| m.id().to_string()).collect()
+        } else {
+            chatgpt_models
+        };
+        if names.is_empty() {
+            bail!("Aucun modèle disponible");
+        }
+        let name = Select::new("Choisissez un modèle :", names)
+            .with_page_size(12)
+            .prompt()?;
+        self.set_model(&name)
+    }
+
+    pub fn perm_level(&self) -> &str {
+        normalize_perm_level(&self.perm_level).unwrap_or("rwx-")
+    }
+
+    pub fn set_perm_level(&mut self, value: &str) -> Result<()> {
+        let level = normalize_perm_level(value).ok_or_else(|| {
+            anyhow!("Valeur invalide '{value}' (niveaux : r--, rw-, rwx-)")
+        })?;
+        self.perm_level = level.to_string();
+        Ok(())
+    }
+
+    pub fn perm_info(&self) -> String {
+        let level = self.perm_level();
+        let cwd = std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let scope = match level {
+            "r--" => "lecture seule, répertoire courant uniquement",
+            "rw-" => "lecture/écriture, répertoire courant uniquement",
+            _ => "accès complet, partout sur le système de fichiers",
+        };
+        format!("niveau .perm : {level}\nrépertoire courant : {cwd}\nportée : {scope}")
+    }
+
+    fn perm_allowed_roots(&self) -> Vec<PathBuf> {
+        let mut roots = vec![];
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        if let Some(parent) = Self::config_file().parent() {
+            roots.push(parent.to_path_buf());
+        }
+        roots
+    }
+
+    pub fn perm_guard_read(&self, path: &Path) -> Result<()> {
+        let level = self.perm_level();
+        if level == "rwx-" {
+            return Ok(());
+        }
+        let target = absolutize_path(path);
+        if self
+            .perm_allowed_roots()
+            .iter()
+            .any(|root| path_is_under(&target, root))
+        {
+            return Ok(());
+        }
+        bail!(
+            "Accès refusé par .perm ({level}) : '{}' est hors du répertoire courant",
+            path.display()
+        );
+    }
+
+    pub fn perm_guard_write(&self, path: &Path) -> Result<()> {
+        let level = self.perm_level();
+        if level == "rwx-" {
+            return Ok(());
+        }
+        let target = absolutize_path(path);
+        // Données internes d’aichat et fichiers temporaires : toujours autorisés.
+        let config_dir = Self::config_file().parent().map(|p| p.to_path_buf());
+        if config_dir
+            .as_ref()
+            .map(|root| path_is_under(&target, root))
+            .unwrap_or_default()
+            || path_is_under(&target, &std::env::temp_dir())
+        {
+            return Ok(());
+        }
+        if level == "r--" {
+            bail!("Écriture refusée par .perm (r--) : '{}'", path.display());
+        }
+        let cwd = std::env::current_dir().unwrap_or_default();
+        if path_is_under(&target, &cwd) {
+            return Ok(());
+        }
+        bail!(
+            "Écriture refusée par .perm ({level}) : '{}' est hors du répertoire courant",
+            path.display()
+        );
+    }
+
+    pub fn create_agent(&self, spec: Option<&str>) -> Result<Option<String>> {
+        let entered;
+        let spec = match spec {
+            Some(spec) => spec,
+            None => {
+                entered = Text::new("Nouvel agent — nom puis consigne :")
+                    .with_help_message("Exemple : rust Tu écris du Rust et réponds en français.")
+                    .prompt_skippable()?;
+                let Some(spec) = entered.as_deref() else {
+                    return Ok(None);
+                };
+                spec
+            }
+        };
+        let (name, instructions) = spec.trim().split_once(char::is_whitespace)
+            .ok_or_else(|| anyhow!("Utilisation : .agent new <nom> <consigne>"))?;
+        let instructions = instructions.trim();
+        if !name.bytes().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'-' | b'_'))
+            || !name.as_bytes()[0].is_ascii_alphanumeric()
+            || name == "new"
+            || instructions.is_empty()
+        {
+            bail!("Indiquez un nom simple (lettres, chiffres, tirets) et une consigne.");
+        }
+        let index = Self::agent_functions_dir(name).join("index.yaml");
+        let settings = Self::agent_config_file(name);
+        if self.agent.is_some() {
+            bail!("Quittez d’abord l’agent actif avec `.exit agent`.");
+        }
+        if index.exists() || settings.exists() || list_agents().iter().any(|entry| entry == name) {
+            bail!("Un agent '{name}' existe déjà");
+        }
+        let definition = self::agent::AgentDefinition {
+            name: name.to_string(),
+            instructions: instructions.to_string(),
+            ..Default::default()
+        };
+        let role = self.extract_role();
+        let use_tools = if role.name() == CODE_ROLE {
+            "all".to_string()
+        } else {
+            role.use_tools().unwrap_or_else(|| "fs_read,fs_list".to_string())
+        };
+        let agent_config = self::agent::AgentConfig {
+            use_tools: Some(use_tools),
+            ..Default::default()
+        };
+        for (path, yaml) in [
+            (&settings, serde_yaml::to_string(&agent_config)?),
+            (&index, serde_yaml::to_string(&definition)?),
+        ] {
+            ensure_parent_exists(path)?;
+            OpenOptions::new().write(true).create_new(true).open(path)?.write_all(yaml.as_bytes())?;
+        }
+        let registry = Self::functions_dir().join("agents.txt");
+        ensure_parent_exists(&registry)?;
+        OpenOptions::new().create(true).append(true).open(registry)?
+            .write_all(format!("\n{name}\n").as_bytes())?;
+        println!("✓ Agent '{name}' créé et enregistré.");
+        Ok(Some(name.to_string()))
+    }
+
+    pub fn prompt_agent_choice(&self) -> Result<Option<String>> {
+        const NEW_AGENT_LABEL: &str = "➕ Créer un nouvel agent…";
+        let mut options = list_agents();
+        if options.is_empty() {
+            return self.create_agent(None);
+        }
+        options.insert(0, NEW_AGENT_LABEL.to_string());
+        match Select::new("Choisissez un agent :", options).prompt_skippable()? {
+            Some(choice) if choice == NEW_AGENT_LABEL => self.create_agent(None),
+            choice => Ok(choice),
+        }
+    }
+
+    pub fn select_role(&mut self) -> Result<()> {
+        let names = Self::list_roles(true);
+        if names.is_empty() {
+            bail!("Aucun rôle disponible");
+        }
+        let name = Select::new("Choisissez un rôle :", names).prompt()?;
+        self.use_role(&name)
+    }
+
     pub fn use_role_obj(&mut self, role: Role) -> Result<()> {
         if self.agent.is_some() {
             bail!("Impossible d’effectuer cette opération car un agent est actif")
@@ -985,6 +1207,7 @@ impl Config {
         let role_path = Self::role_file(name);
         ensure_parent_exists(&role_path)?;
         let editor = self.editor()?;
+        self.perm_guard_write(&role_path)?;
         edit_file(&editor, &role_path)?;
         if self.working_mode.is_repl() {
             println!("✓ Rôle enregistré dans '{}'.", role_path.display());
@@ -1180,6 +1403,7 @@ impl Config {
         let session_path = self.session_file(&name);
         self.save_session(Some(&name))?;
         let editor = self.editor()?;
+        self.perm_guard_write(&session_path)?;
         edit_file(&editor, &session_path).with_context(|| {
             format!(
                 "Échec de l’édition de '{}' avec '{editor}'",
@@ -1371,6 +1595,30 @@ impl Config {
         Ok(())
     }
 
+    pub const NEW_TEMP_RAG_LABEL: &str = "➕ Créer un nouveau RAG temporaire";
+
+    pub async fn select_rag(
+        config: &GlobalConfig,
+        abort_signal: AbortSignal,
+        include_new: bool,
+    ) -> Result<()> {
+        let mut names = Self::list_rags();
+        if names.is_empty() && !include_new {
+            bail!("Aucun RAG disponible");
+        }
+        let mut options = vec![];
+        if include_new {
+            options.push(Self::NEW_TEMP_RAG_LABEL.to_string());
+        }
+        options.append(&mut names);
+        let name = Select::new("Choisissez un RAG :", options).prompt()?;
+        if name == Self::NEW_TEMP_RAG_LABEL {
+            Self::use_rag(config, None, abort_signal).await
+        } else {
+            Self::use_rag(config, Some(&name), abort_signal).await
+        }
+    }
+
     pub async fn edit_rag_docs(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
         let mut rag = match config.read().rag.clone() {
             Some(v) => v.as_ref().clone(),
@@ -1383,6 +1631,7 @@ impl Config {
             .await
             .with_context(|| format!("Échec de l’écriture dans '{}'", temp_file.display()))?;
         let editor = config.read().editor()?;
+        config.read().perm_guard_write(&temp_file)?;
         edit_file(&editor, &temp_file)?;
         let new_document_paths = tokio::fs::read_to_string(&temp_file)
             .await
@@ -1546,6 +1795,7 @@ impl Config {
             .with_context(|| format!("Échec de l’écriture dans '{}'", agent_config_path.display()))?;
         }
         let editor = self.editor()?;
+        self.perm_guard_write(&agent_config_path)?;
         edit_file(&editor, &agent_config_path)?;
         println!(
             "REMARQUE : pensez à recharger l’agent en cas de modification de '{}'",
@@ -1602,6 +1852,7 @@ impl Config {
             let macro_path = Self::macro_file(name);
             ensure_parent_exists(&macro_path)?;
             let editor = self.editor()?;
+            self.perm_guard_write(&macro_path)?;
             edit_file(&editor, &macro_path)?;
         } else {
             bail!("Aucune macro");
@@ -1654,12 +1905,17 @@ impl Config {
         if self.function_calling {
             if let Some(use_tools) = role.use_tools() {
                 let mut tool_names: HashSet<String> = Default::default();
-                let declaration_names: HashSet<String> = self
+                let mut declaration_names: HashSet<String> = self
                     .functions
                     .declarations()
                     .iter()
                     .map(|v| v.name.to_string())
                     .collect();
+                declaration_names.extend(
+                    crate::function::builtin_declarations()
+                        .iter()
+                        .map(|v| v.name.to_string()),
+                );
                 if use_tools == "all" {
                     tool_names.extend(declaration_names);
                 } else {
@@ -1677,9 +1933,16 @@ impl Config {
                         }
                     }
                 }
-                functions = self
-                    .functions
-                    .declarations()
+                let mut all_declarations = self.functions.declarations().to_vec();
+                for declaration in crate::function::builtin_declarations() {
+                    if !all_declarations
+                        .iter()
+                        .any(|v| v.name == declaration.name)
+                    {
+                        all_declarations.push(declaration);
+                    }
+                }
+                functions = all_declarations
                     .iter()
                     .filter_map(|v| {
                         if tool_names.contains(&v.name) {
@@ -1763,7 +2026,7 @@ impl Config {
                         map_completion_values(self.list_sessions())
                     }
                 }
-                ".rag" => map_completion_values(Self::list_rags()),
+                ".rag" | ".rags" => map_completion_values(Self::list_rags()),
                 ".agent" => map_completion_values(list_agents()),
                 ".macro" => map_completion_values(Self::list_macros()),
                 ".starter" => match &self.agent {
@@ -1790,6 +2053,7 @@ impl Config {
                         "stream",
                         "save",
                         "highlight",
+                        "perm_level",
                     ];
                     values.sort_unstable();
                     values
@@ -1843,6 +2107,7 @@ impl Config {
                     .iter()
                     .map(|v| v.id())
                     .collect(),
+                "perm_level" => vec!["r--".to_string(), "rw-".to_string(), "rwx-".to_string()],
                 "highlight" => complete_bool(self.highlight),
                 _ => vec![],
             };
@@ -2270,6 +2535,11 @@ impl Config {
                 self.keybindings = v;
             }
         }
+        if let Some(Some(v)) = read_env_value::<String>(&get_env_name("perm_level")) {
+            if let Some(level) = normalize_perm_level(&v) {
+                self.perm_level = level.to_string();
+            }
+        }
         if let Some(v) = read_env_value::<String>(&get_env_name("editor")) {
             self.editor = v;
         }
@@ -2412,7 +2682,7 @@ impl Config {
         if let Some("auto") = self.user_agent.as_deref() {
             self.user_agent = Some(format!(
                 "{}/{}",
-                env!("CARGO_CRATE_NAME"),
+                crate::utils::APP_NAME,
                 env!("CARGO_PKG_VERSION")
             ));
         }
@@ -2702,6 +2972,40 @@ where
 fn read_env_bool(key: &str) -> Option<Option<bool>> {
     let value = env::var(key).ok()?;
     Some(parse_bool(&value))
+}
+
+pub fn normalize_perm_level(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "r--" | "r---" | "ro" | "read" | "lecture" => Some("r--"),
+        "rw-" | "rw" | "rw---" | "read-write" | "lecture-ecriture" => Some("rw-"),
+        "rwx-" | "rwx" | "full" | "all" | "complet" | "total" => Some("rwx-"),
+        _ => None,
+    }
+}
+
+fn absolutize_path(path: &Path) -> PathBuf {
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_default()
+            .join(path)
+    };
+    let mut out = PathBuf::new();
+    for component in joined.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn path_is_under(path: &Path, root: &Path) -> bool {
+    absolutize_path(path).starts_with(absolutize_path(root))
 }
 
 fn complete_bool(value: bool) -> Vec<String> {

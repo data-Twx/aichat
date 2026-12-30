@@ -39,7 +39,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "aichat"
+name = "aichat-code"
 version = "0.30.0"
 dependencies = [
  "ansi_colours",

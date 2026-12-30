@@ -95,6 +95,9 @@ pub struct Cli {
     /// Lister toutes les macros
     #[clap(long)]
     pub list_macros: bool,
+    /// Se connecter à ChatGPT (OAuth) et enregistrer les jetons
+    #[clap(long = "chatgpt-login")]
+    pub chatgpt_login: bool,
     /// Texte d’entrée
     #[clap(trailing_var_arg = true)]
     text: Vec<String>,

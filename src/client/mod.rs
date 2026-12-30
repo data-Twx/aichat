@@ -31,7 +31,10 @@ register_client!(
     ),
     (vertexai, "vertexai", VertexAIConfig, VertexAIClient),
     (bedrock, "bedrock", BedrockConfig, BedrockClient),
+    (chatgpt, "chatgpt", ChatGPTConfig, ChatGPTClient),
 );
+
+pub use chatgpt::login as chatgpt_login;
 
 pub const OPENAI_COMPATIBLE_PROVIDERS: [(&str, &str); 18] = [
     ("ai21", "https://api.ai21.com/studio/v1"),

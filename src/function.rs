@@ -170,7 +170,37 @@ impl ToolCall {
         }
     }
 
+    fn builtin_arguments(&self, config: &GlobalConfig) -> Option<Value> {
+        if !is_builtin_tool(&self.name) {
+            return None;
+        }
+        {
+            let cfg = config.read();
+            // Un outil externe installé par l’utilisateur garde la priorité.
+            if cfg.functions.contains(&self.name) {
+                return None;
+            }
+            if let Some(agent) = &cfg.agent {
+                if agent.functions().contains(&self.name) {
+                    return None;
+                }
+            }
+        }
+        if self.arguments.is_object() {
+            Some(self.arguments.clone())
+        } else if let Some(arguments) = self.arguments.as_str() {
+            serde_json::from_str(arguments).ok()
+        } else {
+            None
+        }
+    }
+
     pub fn eval(&self, config: &GlobalConfig) -> Result<Value> {
+        if let Some(args) = self.builtin_arguments(config) {
+            check_tool_perm(config, &self.name, &args)?;
+            return eval_builtin_tool(config, &self.name, &args);
+        }
+
         let (call_name, cmd_name, mut cmd_args, envs) = match &config.read().agent {
             Some(agent) => self.extract_call_config_from_agent(config, agent)?,
             None => self.extract_call_config_from_config(config)?,
@@ -189,6 +219,8 @@ impl ToolCall {
                 self.arguments
             );
         };
+
+        check_tool_perm(config, &self.name, &json_data)?;
 
         cmd_args.push(json_data.to_string());
 
@@ -292,6 +324,229 @@ pub fn run_llm_function(
     Ok(output)
 }
 
+pub fn is_builtin_tool(name: &str) -> bool {
+    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list")
+}
+
+fn schema(properties: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonSchema {
+    JsonSchema {
+        type_value: Some("object".to_string()),
+        description: None,
+        properties: Some(
+            properties
+                .into_iter()
+                .map(|(name, ty, description)| {
+                    (
+                        name.to_string(),
+                        JsonSchema {
+                            type_value: Some(ty.to_string()),
+                            description: Some(description.to_string()),
+                            properties: None,
+                            items: None,
+                            any_of: None,
+                            enum_value: None,
+                            default: None,
+                            required: None,
+                        },
+                    )
+                })
+                .collect(),
+        ),
+        items: None,
+        any_of: None,
+        enum_value: None,
+        default: None,
+        required: Some(required.iter().map(|v| v.to_string()).collect()),
+    }
+}
+
+pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
+    vec![
+        FunctionDeclaration {
+            name: "fs_read".to_string(),
+            description: "Lire le contenu d’un fichier texte".to_string(),
+            parameters: schema(vec![("path", "string", "Chemin du fichier à lire")], &["path"]),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "fs_write".to_string(),
+            description: "Écrire (créer ou remplacer) un fichier avec le contenu fourni".to_string(),
+            parameters: schema(
+                vec![
+                    ("path", "string", "Chemin du fichier à écrire"),
+                    ("content", "string", "Contenu complet du fichier"),
+                ],
+                &["path", "content"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "fs_edit".to_string(),
+            description: "Remplacer un texte existant par un nouveau texte dans un fichier".to_string(),
+            parameters: schema(
+                vec![
+                    ("path", "string", "Chemin du fichier à modifier"),
+                    ("old", "string", "Texte existant à remplacer"),
+                    ("new", "string", "Texte de remplacement"),
+                ],
+                &["path", "old", "new"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "fs_list".to_string(),
+            description: "Lister les entrées d’un répertoire".to_string(),
+            parameters: schema(
+                vec![("path", "string", "Répertoire à lister (défaut : répertoire courant)")],
+                &[],
+            ),
+            agent: false,
+        },
+    ]
+}
+
+fn arg_str<'a>(args: &'a Value, key: &str, tool: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("Argument manquant : '{key}' pour {tool}"))
+}
+
+fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<Value> {
+    match name {
+        "fs_read" => {
+            let path = arg_str(args, "path", name)?;
+            config.read().perm_guard_read(Path::new(path))?;
+            let content = fs::read_to_string(path)
+                .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
+            let content: String = content.chars().take(100_000).collect();
+            Ok(json!({"path": path, "content": content}))
+        }
+        "fs_write" => {
+            let path = arg_str(args, "path", name)?;
+            let content = arg_str(args, "content", name)?;
+            config.read().perm_guard_write(Path::new(path))?;
+            if let Some(parent) = Path::new(path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            fs::write(path, content)
+                .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
+            Ok(json!({"path": path, "written": content.len()}))
+        }
+        "fs_edit" => {
+            let path = arg_str(args, "path", name)?;
+            let old = args
+                .get("old")
+                .or_else(|| args.get("old_text"))
+                .or_else(|| args.get("search"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("Argument manquant : 'old' pour fs_edit"))?;
+            let new = args
+                .get("new")
+                .or_else(|| args.get("new_text"))
+                .or_else(|| args.get("replace"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| anyhow!("Argument manquant : 'new' pour fs_edit"))?;
+            config.read().perm_guard_write(Path::new(path))?;
+            let content = fs::read_to_string(path)
+                .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
+            let count = content.matches(old).count();
+            if count == 0 {
+                bail!("Texte à remplacer introuvable dans '{path}'");
+            }
+            let updated = content.replace(old, new);
+            fs::write(path, &updated)
+                .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
+            Ok(json!({"path": path, "replacements": count}))
+        }
+        "fs_list" => {
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            config.read().perm_guard_read(Path::new(path))?;
+            let mut entries: Vec<String> = vec![];
+            for entry in fs::read_dir(path)
+                .with_context(|| format!("Impossible de lister le répertoire '{path}'"))?
+                .flatten()
+            {
+                let name = entry.file_name().to_string_lossy().to_string();
+                let suffix = if entry.path().is_dir() { "/" } else { "" };
+                entries.push(format!("{name}{suffix}"));
+            }
+            entries.sort();
+            Ok(json!({"path": path, "entries": entries}))
+        }
+        _ => bail!("Outil intégré inconnu : {name}"),
+    }
+}
+
+fn tool_is_write(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "write", "create", "mkdir", "edit", "move", "copy", "delete", "remove", "touch",
+        "append", "save", "rename", "_rm", "_mv", "_cp",
+    ]
+    .iter()
+    .any(|kw| name.contains(kw))
+}
+
+fn collect_tool_paths(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, val) in map {
+                let key_lower = key.to_ascii_lowercase();
+                let is_path_key = key_lower.contains("path")
+                    || matches!(
+                        key_lower.as_str(),
+                        "file" | "filename" | "dir" | "directory" | "destination" | "dest"
+                            | "target"
+                    );
+                if is_path_key {
+                    match val {
+                        Value::String(s) => out.push(s.clone()),
+                        Value::Array(items) => {
+                            for item in items {
+                                if let Some(s) = item.as_str() {
+                                    out.push(s.to_string());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
+                    collect_tool_paths(val, out);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_tool_paths(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_tool_perm(config: &GlobalConfig, tool_name: &str, args: &Value) -> Result<()> {
+    let cfg = config.read();
+    if cfg.perm_level() == "rwx-" {
+        return Ok(());
+    }
+    let mut paths = vec![];
+    collect_tool_paths(args, &mut paths);
+    let write = tool_is_write(tool_name);
+    for path in &paths {
+        if path.is_empty() {
+            continue;
+        }
+        if write {
+            cfg.perm_guard_write(Path::new(path))?;
+        } else {
+            cfg.perm_guard_read(Path::new(path))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn polyfill_cmd_name<T: AsRef<Path>>(cmd_name: &str, bin_dir: &[T]) -> String {
     let cmd_name = cmd_name.to_string();
@@ -306,4 +561,74 @@ fn polyfill_cmd_name<T: AsRef<Path>>(cmd_name: &str, bin_dir: &[T]) -> String {
         }
     }
     cmd_name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use parking_lot::RwLock;
+    use std::sync::Arc;
+
+    fn test_config(level: &str) -> GlobalConfig {
+        let mut cfg = Config::default();
+        cfg.perm_level = level.to_string();
+        Arc::new(RwLock::new(cfg))
+    }
+
+    #[test]
+    fn builtin_fs_tools_roundtrip() {
+        let cfg = test_config("rwx-");
+        let dir = std::env::temp_dir().join(format!("aichat-fs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("code.rs");
+        let path = file.to_string_lossy().to_string();
+
+        let call = ToolCall::new("fs_write".into(), json!({"path": path, "content": "fn a() {}"}), None);
+        let out = call.eval(&cfg).unwrap();
+        assert_eq!(out["written"], 9);
+
+        let call = ToolCall::new("fs_read".into(), json!({"path": path}), None);
+        let out = call.eval(&cfg).unwrap();
+        assert_eq!(out["content"], "fn a() {}");
+
+        let call = ToolCall::new(
+            "fs_edit".into(),
+            json!({"path": path, "old": "a()", "new": "b()"}),
+            None,
+        );
+        let out = call.eval(&cfg).unwrap();
+        assert_eq!(out["replacements"], 1);
+
+        let call = ToolCall::new(
+            "fs_list".into(),
+            json!({"path": dir.to_string_lossy().to_string()}),
+            None,
+        );
+        let out = call.eval(&cfg).unwrap();
+        assert_eq!(out["entries"], json!(["code.rs"]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn perm_rw_blocks_write_outside_cwd() {
+        let cfg = test_config("rw-");
+        // Écriture hors répertoire courant : refusée.
+        let args = json!({"path": "/etc/ecriture-interdite.rs", "content": "fn main() {}"});
+        assert!(check_tool_perm(&cfg, "fs_write", &args).is_err());
+        // Écriture dans le répertoire courant : autorisée.
+        let args = json!({"path": "src/code_genere.rs", "content": "fn main() {}"});
+        assert!(check_tool_perm(&cfg, "fs_write", &args).is_ok());
+        // En lecture seule, même le répertoire courant refuse l’écriture.
+        let cfg = test_config("r--");
+        assert!(check_tool_perm(&cfg, "fs_write", &args).is_err());
+        // Lecture hors répertoire courant en rw- : refusée.
+        let args = json!({"path": "/etc/fichier.txt"});
+        assert!(check_tool_perm(&cfg, "fs_cat", &args).is_err());
+        // Accès complet : tout est autorisé.
+        let cfg = test_config("rwx-");
+        let args = json!({"path": "/etc/ecriture-interdite.rs", "content": "x"});
+        assert!(check_tool_perm(&cfg, "fs_write", &args).is_ok());
+    }
 }

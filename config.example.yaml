@@ -7,6 +7,7 @@ top_p: null                      # Définit le paramètre top-p par défaut, pla
 stream: true                     # Contrôle l’utilisation de l’API en mode flux.
 save: true                       # Indique si le message est conservé
 keybindings: emacs               # Style de raccourcis clavier (emacs, vi)
+perm_level: rwx-                 # Niveau .perm : r-- lecture seule (répertoire courant), rw- lecture/écriture (répertoire courant), rwx- accès complet partout (défaut)
 editor: null                     # Commande utilisée pour éditer le tampon de saisie ou la session (ex. vim, emacs, nano).
 wrap: no                         # Contrôle le retour à la ligne du texte (no, auto, <max-width>)
 wrap_code: false                 # Active ou désactive le retour à la ligne des blocs de code
@@ -137,6 +138,17 @@ clients:
         type: embedding
         default_chunk_size: 1000
         max_batch_size: 50
+
+  # ChatGPT (abonnement Plus/Pro) via OAuth — aucun jeton API requis.
+  # Lancez une fois « aichat --chatgpt-login » : le navigateur s’ouvre,
+  # les jetons sont stockés dans chatgpt-auth.json (dossier de config aichat)
+  # et rafraîchis automatiquement.
+  - type: chatgpt
+    models:
+      - name: gpt-6.3-astra
+        supports_function_calling: true
+      - name: gpt-6-luna
+        supports_function_calling: true
 
   # See https://ai.google.dev/docs
   - type: gemini

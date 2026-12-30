@@ -21,7 +21,6 @@ use crate::config::{
     WorkingMode, CODE_ROLE, EXPLAIN_SHELL_ROLE, SHELL_ROLE, TEMP_SESSION_NAME,
 };
 use crate::render::render_error;
-use crate::repl::Repl;
 use crate::utils::*;
 
 use anyhow::{bail, Result};
@@ -50,6 +49,7 @@ async fn main() -> Result<()> {
         || cli.list_agents
         || cli.list_rags
         || cli.list_macros
+        || cli.chatgpt_login
         || cli.list_sessions;
     setup_logger(working_mode.is_serve())?;
     let config = Arc::new(RwLock::new(Config::init(working_mode, info_flag).await?));
@@ -62,6 +62,10 @@ async fn main() -> Result<()> {
 
 async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()> {
     let abort_signal = create_abort_signal();
+
+    if cli.chatgpt_login {
+        return crate::client::chatgpt_login(&config).await;
+    }
 
     if cli.sync_models {
         let url = config.read().sync_models_url();
@@ -233,8 +237,8 @@ async fn start_directive(
 }
 
 async fn start_interactive(config: &GlobalConfig) -> Result<()> {
-    let mut repl: Repl = Repl::init(config)?;
-    repl.run().await
+    crate::repl::run_tui(config, create_abort_signal()).await?;
+    config.write().exit_session()
 }
 
 #[async_recursion::async_recursion]

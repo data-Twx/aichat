@@ -54,8 +54,14 @@ pub fn now_timestamp() -> i64 {
     chrono::Local::now().timestamp()
 }
 
+/// Nom public de l’application (binaire, messages).
+pub const APP_NAME: &str = "aichat-code";
+/// Préfixe des variables d’environnement : conservé en `AICHAT_` pour rester
+/// compatible avec les configurations existantes du fork.
+pub const ENV_PREFIX: &str = "AICHAT";
+
 pub fn get_env_name(key: &str) -> String {
-    format!("{}_{key}", env!("CARGO_CRATE_NAME"),).to_ascii_uppercase()
+    format!("{ENV_PREFIX}_{key}").to_ascii_uppercase()
 }
 
 pub fn normalize_env_name(value: &str) -> String {
@@ -194,7 +200,7 @@ pub fn multiline_text(input: &str) -> String {
 pub fn temp_file(prefix: &str, suffix: &str) -> PathBuf {
     env::temp_dir().join(format!(
         "{}-{}{prefix}{}{suffix}",
-        env!("CARGO_CRATE_NAME").to_lowercase(),
+        APP_NAME,
         process::id(),
         uuid::Uuid::new_v4()
     ))

@@ -107,6 +107,20 @@ impl Session {
         Ok(session)
     }
 
+    pub fn chat_history(&self) -> Vec<(String, String)> {
+        self.messages
+            .iter()
+            .filter_map(|message| {
+                let who = match message.role {
+                    MessageRole::User => "vous",
+                    MessageRole::Assistant => "aichat",
+                    _ => return None,
+                };
+                Some((who.to_string(), message.content.to_text()))
+            })
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.messages.is_empty() && self.compressed_messages.is_empty()
     }

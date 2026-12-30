@@ -1,0 +1,599 @@
+use super::*;
+
+use crate::utils::IS_STDOUT_TERMINAL;
+use inquire::Select;
+use unicode_width::UnicodeWidthChar;
+
+use anyhow::Result;
+use crossterm::{
+    cursor::{Hide, MoveTo, Show},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute, queue,
+    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
+    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use reedline::Completer;
+use std::io::{stdout, Write};
+use std::path::{Path, PathBuf};
+
+fn wrap_line(line: &str, width: usize) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    let mut columns = 0;
+    for ch in line.chars().filter(|ch| !ch.is_control()) {
+        let size = ch.width().unwrap_or(0);
+        if columns + size > width && columns > 0 {
+            rows.push(String::new());
+            columns = 0;
+        }
+        rows.last_mut().unwrap().push(ch);
+        columns += size;
+    }
+    rows
+}
+
+fn truncate(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    wrap_line(text, width).remove(0)
+}
+
+// Une palette limitée reste lisible sur les terminaux à 16 couleurs.
+fn accent(color: Color) -> Color {
+    if *crate::utils::NO_COLOR {
+        Color::Reset
+    } else {
+        color
+    }
+}
+
+fn history_color(line: &str) -> Color {
+    if line.starts_with("vous>") {
+        Color::Cyan
+    } else if line.starts_with("aichat>") {
+        Color::Green
+    } else if line.starts_with("Erreur") {
+        Color::Red
+    } else if line.starts_with('✓') {
+        Color::Green
+    } else {
+        Color::Reset
+    }
+}
+
+fn header_line(config: &GlobalConfig) -> String {
+    let cfg = config.read();
+    let role = cfg
+        .role
+        .as_ref()
+        .map(|r| r.name().to_string())
+        .or_else(|| {
+            cfg.session
+                .as_ref()
+                .and_then(|s| s.role_name().map(|n| n.to_string()))
+        })
+        .unwrap_or_else(|| "-".to_string());
+    let agent = cfg
+        .agent
+        .as_ref()
+        .map(|a| a.name().to_string())
+        .unwrap_or_else(|| "-".to_string());
+    let session = cfg
+        .session
+        .as_ref()
+        .map(|s| s.name().to_string())
+        .unwrap_or_else(|| "-".to_string());
+    format!(
+        "◆ aichat-code   │   {}   │   .perm {}   │   rôle {role}   │   agent {agent}   │   session {session}",
+        cfg.current_model().id(),
+        cfg.perm_level()
+    )
+}
+
+fn tui_session_names(config: &GlobalConfig) -> Vec<String> {
+    let cfg = config.read();
+    let mut names = cfg.list_sessions();
+    if let Some(active) = cfg.session.as_ref().map(|s| s.name().to_string()) {
+        if !names.iter().any(|name| name == &active) {
+            names.insert(0, active);
+        }
+    }
+    names
+}
+
+fn seed_history(config: &GlobalConfig) -> Vec<String> {
+    let cfg = config.read();
+    if let Some(session) = &cfg.session {
+        let mut lines = vec![format!("Session « {} » reprise.", session.name())];
+        for (who, text) in session.chat_history() {
+            let mut parts = text.lines();
+            if let Some(first) = parts.next() {
+                lines.push(format!("{who}> {first}"));
+                lines.extend(parts.map(str::to_owned));
+            }
+        }
+        return lines;
+    }
+    drop(cfg);
+    let mut lines = vec![
+        format!("Bienvenue dans {} — TUI d’agents de développement (inspiré d’OpenCode).", crate::utils::APP_NAME),
+        "Tapez votre demande puis Entrée. Échap pour quitter, Ctrl+T nouvelle session, Alt+1..9 onglets.".to_string(),
+    ];
+    if let Some(last) = config.read().last_message.clone() {
+        if !last.output.is_empty() {
+            lines.extend(format!("aichat> {}", last.output).lines().map(str::to_owned));
+        }
+    }
+    lines
+}
+
+async fn switch_session(config: &GlobalConfig, target: Option<&str>) -> Result<Vec<String>> {
+    {
+        let cfg = config.read();
+        let current = cfg.session.as_ref().map(|session| session.name().to_string());
+        if current.as_deref() == target {
+            return Ok(seed_history(config));
+        }
+        let has_agent = cfg.agent.is_some();
+        drop(cfg);
+        if has_agent {
+            config.write().exit_agent_session()?;
+        } else {
+            config.write().exit_session()?;
+        }
+    }
+    if let Some(name) = target {
+        config.write().use_session(Some(name))?;
+    }
+    Ok(seed_history(config))
+}
+
+fn draw(
+    out: &mut std::io::Stdout,
+    config: &GlobalConfig,
+    history: &[String],
+    input: &str,
+    scroll: usize,
+) -> Result<()> {
+    let (width, height) = terminal::size()?;
+    let width = width as usize;
+    let height = height as usize;
+    let width = width.saturating_sub(1);
+    if height < 6 || width < 10 {
+        queue!(out, Clear(ClearType::All), MoveTo(0, 0), Print("> Terminal trop petit pour le TUI"))?;
+        out.flush()?;
+        return Ok(());
+    }
+    queue!(out, Clear(ClearType::All), MoveTo(0, 0))?;
+    queue!(out, SetForegroundColor(accent(Color::Cyan)), SetAttribute(Attribute::Bold), Print(truncate(&header_line(config), width)), SetAttribute(Attribute::Reset), ResetColor)?;
+    let (tabs, saved_sessions) = {
+        let cfg = config.read();
+        let saved = tui_session_names(config);
+        let active = cfg.session.as_ref().map(|session| session.name().to_string());
+        let mut tabs = format!("  {} 0 · Sans session ", if active.is_none() { "●" } else { "○" });
+        for (index, name) in saved.iter().take(9).enumerate() {
+            tabs.push_str(&format!("  {} {} · {} ", if active.as_deref() == Some(name.as_str()) { "●" } else { "○" }, index + 1, name));
+        }
+        (tabs, saved)
+    };
+    queue!(out, MoveTo(0, 1), SetForegroundColor(accent(Color::Green)), Print(truncate(&tabs, width)), ResetColor)?;
+    queue!(out, MoveTo(0, 2), SetForegroundColor(accent(Color::DarkGrey)), Print("─".repeat(width)), ResetColor)?;
+    let sidebar_width = if width >= 70 { (width / 3).min(32) } else { 0 };
+    let chat_width = width - sidebar_width;
+    let content_rows = height.saturating_sub(6);
+    if sidebar_width > 0 {
+        let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
+        sidebar.extend(wrap_line(&std::env::current_dir()?.display().to_string(), sidebar_width - 4).into_iter().map(|line| format!("  {line}")));
+        sidebar.push(String::new());
+        sidebar.push("  RAG INSTALLÉS".to_string());
+        let rags = Config::list_rags();
+        let active_rag = config.read().rag.as_ref().map(|rag| rag.name().to_string());
+        if rags.is_empty() {
+            sidebar.push("  Aucun RAG".to_string());
+        } else {
+            for rag in &rags {
+                let marker = if active_rag.as_deref() == Some(rag.as_str()) { "● " } else { "  " };
+                sidebar.push(format!("{marker}{rag}"));
+            }
+        }
+        sidebar.push(String::new());
+        sidebar.push("  SESSIONS · Alt+numéro".to_string());
+        if saved_sessions.is_empty() {
+            sidebar.push("  Aucune session".to_string());
+        } else {
+            let active_session = config.read().session.as_ref().map(|session| session.name().to_string());
+            for (index, name) in saved_sessions.iter().enumerate() {
+                let marker = if active_session.as_deref() == Some(name.as_str()) { "●" } else { " " };
+                sidebar.push(format!("{} {}. {}", marker, index + 1, name));
+            }
+        }
+        for row in 0..content_rows {
+            queue!(out, MoveTo((sidebar_width - 1) as u16, (row + 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print("│"), ResetColor)?;
+            if let Some(line) = sidebar.get(row) {
+                let section = line.starts_with("  DOSSIER") || line.starts_with("  RAG ") || line.starts_with("  SESSIONS");
+                let color = if section { Color::Cyan } else if line.contains('●') { Color::Green } else { Color::Reset };
+                queue!(out, MoveTo(0, (row + 3) as u16), SetForegroundColor(accent(color)), Print(truncate(line, sidebar_width - 2)), ResetColor)?;
+            }
+        }
+    }
+    let mut wrapped: Vec<(String, Color)> = vec![];
+    for line in history {
+        let color = history_color(line);
+        wrapped.extend(wrap_line(line, chat_width.saturating_sub(2)).into_iter().map(|part| (format!("  {part}"), color)));
+    }
+    if wrapped.len() > content_rows && content_rows > 0 {
+        let end = wrapped.len() - scroll.min(wrapped.len() - content_rows);
+        let start = end.saturating_sub(content_rows);
+        wrapped.drain(end..);
+        wrapped.drain(..start);
+    }
+    for (i, (line, color)) in wrapped.iter().enumerate() {
+        queue!(out, MoveTo(sidebar_width as u16, (i + 3) as u16), SetForegroundColor(accent(*color)), Print(truncate(line, chat_width)), ResetColor)?;
+    }
+    queue!(out, MoveTo(0, (height - 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate(&format!("── SAISIE {}", "─".repeat(width)), width)), ResetColor)?;
+    let prompt_line = if input.is_empty() { "  › ".to_string() } else { format!("  › {input}") };
+    let visible = wrap_line(&prompt_line, width).pop().unwrap_or_default();
+    queue!(out, MoveTo(0, (height - 2) as u16), SetForegroundColor(accent(Color::Green)), Print(&visible), ResetColor)?;
+    let cursor_x = unicode_width::UnicodeWidthStr::width(visible.as_str()).min(width) as u16;
+    queue!(out, MoveTo(0, (height - 1) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width)), ResetColor)?;
+    // Laisser le curseur dans la saisie après le dessin du pied de page.
+    queue!(out, MoveTo(cursor_x, (height - 2) as u16), Show)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn clear_for_prompt(out: &mut std::io::Stdout) -> Result<()> {
+    execute!(out, Clear(ClearType::All), MoveTo(0, 0), ResetColor)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
+    terminal::enable_raw_mode()?;
+    if let Err(err) = execute!(out, EnterAlternateScreen, Hide) {
+        let _ = terminal::disable_raw_mode();
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn leave_screen(out: &mut std::io::Stdout) -> Result<()> {
+    let screen = execute!(out, LeaveAlternateScreen, Show, ResetColor);
+    let raw = terminal::disable_raw_mode();
+    screen?;
+    raw?;
+    Ok(())
+}
+
+async fn switch_by_digit(config: &GlobalConfig, digit: char, history: &mut Vec<String>, scroll: &mut usize) {
+    let target = if digit == '0' {
+        None
+    } else {
+        tui_session_names(config).get((digit as usize) - ('1' as usize)).cloned()
+    };
+    if digit == '0' || target.is_some() {
+        match switch_session(config, target.as_deref()).await {
+            Ok(seeded) => {
+                *history = seeded;
+                *scroll = 0;
+            }
+            Err(err) => history.push(format!("Erreur : {err:#}")),
+        }
+    } else {
+        history.push("Onglet introuvable : vérifiez le numéro dans la barre d’onglets.".into());
+    }
+}
+
+pub async fn run_tui(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
+    if !*IS_STDOUT_TERMINAL {
+        bail!("Aucun TTY pour le TUI");
+    }
+    let mut out = stdout();
+    let mut history: Vec<String> = seed_history(config);
+    let mut input = String::new();
+    let mut scroll: usize = 0;
+    let mut completer = super::completer::ReplCompleter::new(config);
+
+    enter_screen(&mut out)?;
+    let result: Result<()> = async {
+        loop {
+            draw(&mut out, config, &history, &input, scroll)?;
+            let Event::Key(key) = event::read()? else {
+                continue;
+            };
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            match key.code {
+                KeyCode::Esc => {
+                    // Alt+chiffre peut arriver en deux événements (Échap puis chiffre).
+                    let mut alt_digit: Option<char> = None;
+                    if event::poll(std::time::Duration::from_millis(300)).unwrap_or(false) {
+                        if let Event::Key(next) = event::read()? {
+                            if let KeyCode::Char(digit @ '0'..='9') = next.code {
+                                alt_digit = Some(digit);
+                            }
+                        }
+                    }
+                    match alt_digit {
+                        Some(digit) => {
+                            switch_by_digit(config, digit, &mut history, &mut scroll).await;
+                        }
+                        None => break,
+                    }
+                }
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    input.clear();
+                }
+                KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    clear_for_prompt(&mut out)?;
+                    terminal::disable_raw_mode()?;
+                    let default_name = format!("session-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+                    let chosen = inquire::Text::new("Nom de la nouvelle session :")
+                        .with_initial_value(&default_name)
+                        .prompt_skippable();
+                    terminal::enable_raw_mode()?;
+                    match chosen {
+                        Ok(Some(name)) if !name.trim().is_empty() => {
+                            match switch_session(config, Some(name.trim())).await {
+                                Ok(seeded) => { history = seeded; scroll = 0; }
+                                Err(err) => history.push(format!("Erreur : {err:#}")),
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(err) => history.push(format!("Erreur : {err}")),
+                    }
+                }
+                KeyCode::Char(digit @ '0'..='9') if key.modifiers.contains(KeyModifiers::ALT) => {
+                    switch_by_digit(config, digit, &mut history, &mut scroll).await;
+                }
+                KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    clear_for_prompt(&mut out)?;
+                    terminal::disable_raw_mode()?;
+                    let mut commands = available_command_names(config);
+                    if commands.contains(&".agent") {
+                        commands.push(".agent new");
+                    }
+                    let choice = Select::new("Commandes AIChat :", commands).prompt_skippable();
+                    terminal::enable_raw_mode()?;
+                    match choice {
+                        Ok(Some(command)) => input = command.to_string(),
+                        Ok(None) => {}
+                        Err(err) => history.push(format!("Erreur : {err}")),
+                    }
+                }
+                KeyCode::Tab if input.starts_with('.') => {
+                    if let Some(suggestion) = completer.complete(&input, input.len()).first() {
+                        input.replace_range(
+                            suggestion.span.start..suggestion.span.end,
+                            &suggestion.value,
+                        );
+                    }
+                }
+                KeyCode::PageUp => {
+                    scroll = scroll.saturating_add(5);
+                }
+                KeyCode::PageDown => {
+                    scroll = scroll.saturating_sub(5);
+                }
+                KeyCode::Home => {
+                    scroll = 10_000;
+                }
+                KeyCode::End => {
+                    scroll = 0;
+                }
+                KeyCode::Backspace => {
+                    scroll = 0;
+                    input.pop();
+                }
+                KeyCode::Enter => {
+                    if input.trim().is_empty() {
+                        continue;
+                    }
+                    scroll = 0;
+                    let line = std::mem::take(&mut input);
+                    let line = match line.trim() {
+                        "help" | "/help" => ".help".to_string(),
+                        "help role" | "/help role" => ".help role".to_string(),
+                        "outils" | "/tools" => ".tools".to_string(),
+                        _ => line,
+                    };
+                    history.push(format!("vous> {line}"));
+                    if let Some((path, infer)) = requested_directory(&line) {
+                        match change_directory(path, infer) {
+                            Ok(path) => {
+                                history.push(format!("Dossier courant : {}", path.display()))
+                            }
+                            Err(err) => history.push(format!("Erreur : {err}")),
+                        }
+                        continue;
+                    }
+                    if let Some((".codefile", Some(description))) = parse_command(&line) {
+                        history.push("Génération des fichiers… Ctrl+C pour interrompre.".into());
+                        draw(&mut out, config, &history, &input, scroll)?;
+                        terminal::disable_raw_mode()?;
+                        abort_signal.reset();
+                        let result =
+                            codefile_generate(config, description, abort_signal.clone()).await;
+                        terminal::enable_raw_mode()?;
+                        history.pop();
+                        match result {
+                            Ok(report) => history.extend(report.lines().map(str::to_owned)),
+                            Err(err) => history.push(format!("Erreur : {err:#}")),
+                        }
+                        continue;
+                    }
+                    if line.trim_start().starts_with('.') {
+                        // Commande REPL : .help/.perm/.info s’affichent dans l’historique du TUI,
+                        // les autres (sélecteurs, .model…) s’exécutent hors plein écran.
+                        let trimmed = line.trim();
+                        let captured: Option<String> = match trimmed {
+                            ".tui" => {
+                                Some("Vous êtes déjà dans le TUI. Échap revient au REPL.".into())
+                            }
+                            ".help" => {
+                                let text = super::dump_repl_help_text(config);
+                                let (width, height) = terminal::size()?;
+                                let rows = text
+                                    .lines()
+                                    .map(|line| {
+                                        wrap_line(line, width.saturating_sub(1) as usize).len()
+                                    })
+                                    .sum::<usize>();
+                                history.extend(text.lines().map(str::to_owned));
+                                scroll = rows.saturating_sub(height.saturating_sub(4) as usize);
+                                continue;
+                            }
+                            ".help role" => Some(super::dump_role_help_text(config)),
+                            ".tools" => Some(super::tools_help(config)),
+                            ".perm" => Some(config.read().perm_info()),
+                            ".info" => config.read().sysinfo().ok(),
+                            ".info role" => config.read().role_info().ok(),
+                            ".info session" => config.read().session_info().ok(),
+                            ".info rag" => config.read().rag_info().ok(),
+                            ".info agent" => config.read().agent_info().ok(),
+                            _ => None,
+                        };
+                        if let Some(text) = captured {
+                            for text_line in text.lines() {
+                                history.push(text_line.to_string());
+                            }
+                            continue;
+                        }
+                        clear_for_prompt(&mut out)?;
+                        terminal::disable_raw_mode()?;
+                        abort_signal.reset();
+                        let before_session = config
+                            .read()
+                            .session
+                            .as_ref()
+                            .map(|session| session.name().to_string());
+                        let result = run_repl_command(config, abort_signal.clone(), &line).await;
+                        terminal::enable_raw_mode()?;
+                        match result {
+                            Ok(true) => break,
+                            Ok(false) => {
+                                let after_session = config
+                                    .read()
+                                    .session
+                                    .as_ref()
+                                    .map(|session| session.name().to_string());
+                                if after_session != before_session {
+                                    history = seed_history(config);
+                                    scroll = 0;
+                                }
+                            }
+                            Err(err) => history.push(format!("Erreur : {err}")),
+                        }
+                        continue;
+                    }
+                    history.push("Réponse en cours… Ctrl+C pour interrompre.".into());
+                    draw(&mut out, config, &history, &input, scroll)?;
+                    // Garder l’écran alternatif : les sorties des outils ne
+                    // doivent pas se retrouver dans l’historique du terminal.
+                    terminal::disable_raw_mode()?;
+                    abort_signal.reset();
+                    let input_obj = Input::from_str(config, &line, None);
+                    let result = ask(config, abort_signal.clone(), input_obj, true, false).await;
+                    terminal::enable_raw_mode()?;
+                    history.pop();
+                    match result {
+                        Ok(files) => {
+                            history.extend(files);
+                            if let Some(last) = config.read().last_message.clone() {
+                                if !last.output.is_empty() {
+                                    history.extend(
+                                        format!("aichat> {}", last.output)
+                                            .lines()
+                                            .map(str::to_owned),
+                                    );
+                                }
+                            }
+                        }
+                        Err(err) => history.push(format!("Erreur : {err}")),
+                    }
+                }
+                KeyCode::Char(ch) => {
+                    scroll = 0;
+                    if !key.modifiers.contains(KeyModifiers::CONTROL)
+                        && !key.modifiers.contains(KeyModifiers::ALT)
+                    {
+                        input.push(ch);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    .await;
+    let _ = leave_screen(&mut out);
+    result
+}
+
+fn requested_directory(line: &str) -> Option<(&str, bool)> {
+    if let Some((".cd", args)) = parse_command(line) {
+        return Some((args.unwrap_or_default(), false));
+    }
+    [
+        "passe dans le répertoire ",
+        "passe dans le repertoire ",
+        "va dans le dossier ",
+    ]
+    .into_iter()
+    .find_map(|prefix| line.trim().strip_prefix(prefix))
+    .map(|path| {
+        (
+            path.strip_prefix("de la ")
+                .or_else(|| path.strip_prefix("du "))
+                .unwrap_or(path),
+            true,
+        )
+    })
+}
+
+fn change_directory(value: &str, infer: bool) -> Result<PathBuf> {
+    let value = value.trim().trim_matches(['"', '\'', '`']);
+    if value.is_empty() {
+        bail!("Utilisation : .cd <chemin>");
+    }
+    let mut path = PathBuf::from(crate::utils::resolve_home_dir(value));
+    if infer && !path.exists() && Path::new(value).components().count() == 1 {
+        let mut matches = std::fs::read_dir(".")?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_name().to_string_lossy().starts_with(value) && entry.path().is_dir()
+            });
+        if let Some(entry) = matches.next() {
+            if matches.next().is_some() {
+                bail!("Plusieurs dossiers correspondent. Indiquez le chemin exact avec .cd.");
+            }
+            path = entry.path();
+        }
+    }
+    std::env::set_current_dir(&path)
+        .with_context(|| format!("Impossible d’ouvrir '{}'", path.display()))?;
+    Ok(std::env::current_dir()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presentation_respects_terminal_width_and_filters_controls() {
+        assert_eq!(truncate("bonjour", 0), "");
+        assert_eq!(truncate("été", 2), "ét");
+        assert_eq!(wrap_line("ab界c", 4), vec!["ab界", "c"]);
+        assert_eq!(wrap_line("a\u{1b}b", 10), vec!["ab"]);
+    }
+
+    #[test]
+    fn conversation_colors_distinguish_speakers_and_errors() {
+        assert_eq!(history_color("vous> Bonjour"), Color::Cyan);
+        assert_eq!(history_color("aichat> Bonjour"), Color::Green);
+        assert_eq!(history_color("Erreur : test"), Color::Red);
+        assert_eq!(history_color("texte ordinaire"), Color::Reset);
+    }
+}
