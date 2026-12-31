@@ -35,7 +35,7 @@ pub fn eval_tool_calls(config: &GlobalConfig, mut calls: Vec<ToolCall>) -> Resul
         // Une erreur d’outil est renvoyée au modèle, qui doit la signaler à l’utilisateur.
         let mut result = match call.eval(config) {
             Ok(value) => value,
-            Err(err) => json!({"error": format!("{err:#}")}),
+            Err(err) => erreur_outil(&call.name, &err),
         };
         if result.is_null() {
             result = json!("DONE");
@@ -48,6 +48,25 @@ pub fn eval_tool_calls(config: &GlobalConfig, mut calls: Vec<ToolCall>) -> Resul
         output = vec![];
     }
     Ok(output)
+}
+
+/// Erreur d’outil normalisée pour le modèle : outil, message exact et piste courte.
+fn erreur_outil(nom: &str, err: &anyhow::Error) -> Value {
+    json!({
+        "outil": nom,
+        "error": format!("{err:#}"),
+        "piste": piste_erreur(nom),
+    })
+}
+
+fn piste_erreur(nom: &str) -> &'static str {
+    match nom {
+        "fs_read" | "fs_list" | "fs_edit" | "fs_write" => {
+            "Vérifier le chemin et les permissions du dossier courant."
+        }
+        "cmd_run" => "Vérifier la commande, le dossier courant et le niveau .perm rwx-.",
+        _ => "Vérifier les arguments de l’outil et le niveau de permission.",
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -791,6 +810,11 @@ mod tests {
         assert_eq!(results.len(), 1);
         let erreur = results[0].output["error"].as_str().unwrap_or_default();
         assert!(erreur.contains("Impossible de lire"), "{erreur}");
+        assert_eq!(results[0].output["outil"], "fs_read");
+        assert!(results[0].output["piste"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("chemin"));
     }
 
     #[test]

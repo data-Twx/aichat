@@ -1342,6 +1342,7 @@ impl Config {
                     input,
                     output,
                     continuous,
+                    ..
                 }) = &self.last_message
                 {
                     if (*continuous && !output.is_empty())
@@ -2853,6 +2854,7 @@ pub struct LastMessage {
     pub input: Input,
     pub output: String,
     pub continuous: bool,
+    pub resume_hint: Option<String>,
 }
 
 impl LastMessage {
@@ -2861,6 +2863,7 @@ impl LastMessage {
             input,
             output,
             continuous: true,
+            resume_hint: None,
         }
     }
 }

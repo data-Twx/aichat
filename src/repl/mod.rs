@@ -455,17 +455,23 @@ pub async fn run_repl_command(
             },
             ".continue" => {
                 let LastMessage {
-                    mut input, output, ..
+                    mut input,
+                    output,
+                    resume_hint,
+                    ..
                 } = match config
                     .read()
                     .last_message
                     .as_ref()
-                    .filter(|v| v.continuous && !v.output.is_empty())
+                    .filter(|v| v.continuous && (!v.output.is_empty() || v.resume_hint.is_some()))
                     .cloned()
                 {
                     Some(v) => v,
                     None => bail!("Impossible de poursuivre la réponse"),
                 };
+                if let Some(hint) = resume_hint {
+                    input.set_resume_hint(hint);
+                }
                 input.set_continue_output(&output);
                 ask(config, abort_signal.clone(), input, true, true).await?;
             }
@@ -570,7 +576,10 @@ async fn ask(
     }
 
     let mut files = vec![];
-    for _ in 0..TOURS_OUTILS_MAX {
+    let cwd = std::env::current_dir()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| "?".into());
+    for tour in 1..=TOURS_OUTILS_MAX {
         let client = input.create_client()?;
         config.write().before_chat_completion(&input)?;
         let (output, tool_results) = if print && input.stream() {
@@ -587,7 +596,7 @@ async fn ask(
             return Ok(files);
         }
         for result in &tool_results {
-            files.push(ligne_outil(result));
+            files.push(ligne_outil_avec_contexte(result, tour, &cwd));
             if matches!(result.call.name.as_str(), "fs_write" | "fs_edit") {
                 if let Some(path) = result.output.get("path").and_then(|path| path.as_str()) {
                     files.push(format!("✓ Fichier modifié : {path}"));
@@ -597,10 +606,35 @@ async fn ask(
         input = input.merge_tool_results(output, tool_results);
     }
     // Pause sans perdre le travail : la session garde l’historique et les fichiers déjà écrits.
+    let dernier_outil = files.last().map(String::as_str).unwrap_or("aucun");
+    let resume = resume_hint(&input.raw(), dernier_outil);
+    if let Some(last) = config.write().last_message.as_mut() {
+        // Conserver l’historique complet des appels d’outils jusqu’au 40e tour.
+        last.input = input.clone();
+        last.resume_hint = Some(resume.clone());
+    }
     files.push(format!(
         "⏸ Pause après {TOURS_OUTILS_MAX} tours d’outils. Écrivez « continue » pour reprendre."
     ));
+    files.push(resume);
     Ok(files)
+}
+
+/// Résumé minimal injecté au modèle lors d’une reprise après la pause de 40 tours.
+fn resume_hint(objectif: &str, dernier_outil: &str) -> String {
+    let objectif: String = objectif.trim().chars().take(160).collect();
+    let objectif = if objectif.is_empty() {
+        "demande précédente".to_string()
+    } else {
+        objectif
+    };
+    format!(
+        "Reprise après la pause de {TOURS_OUTILS_MAX} tours d’outils.\nObjectif : {objectif}\nDernier outil : {dernier_outil}\nProchain pas : reprendre depuis ce résultat, sans refaire les étapes déjà réussies ; corriger toute erreur citée puis relancer la vérification."
+    )
+}
+
+fn ligne_outil_avec_contexte(result: &crate::function::ToolResult, tour: usize, cwd: &str) -> String {
+    format!("[{tour}/{TOURS_OUTILS_MAX} · {cwd}] {}", ligne_outil(result))
 }
 
 /// Une ligne d’historique par appel d’outil : nom, cible, puis résultat ou erreur.
@@ -1009,5 +1043,25 @@ mod tests_outils {
             json!({"code": 0, "sortie": "AGENTS.md\n"}),
         );
         assert_eq!(ligne_outil(&commande), "⚙ cmd_run ls → code 0");
+    }
+
+    #[test]
+    fn tool_line_with_context_shows_turn_and_cwd() {
+        let lecture = ToolResult::new(
+            ToolCall::new("fs_read".into(), json!({"path": "AGENTS.md"}), None),
+            json!({"path": "AGENTS.md", "content": "abc"}),
+        );
+        assert_eq!(
+            ligne_outil_avec_contexte(&lecture, 3, "/tmp/projet"),
+            "[3/40 · /tmp/projet] ⚙ fs_read AGENTS.md → 3 caractères"
+        );
+    }
+
+    #[test]
+    fn resume_hint_includes_goal_last_tool_and_next_step() {
+        let hint = resume_hint("Corriger le test qui échoue", "⚙ cmd_run cargo test — ✗ erreur");
+        assert!(hint.contains("Objectif : Corriger le test qui échoue"));
+        assert!(hint.contains("Dernier outil : ⚙ cmd_run cargo test — ✗ erreur"));
+        assert!(hint.contains("sans refaire les étapes déjà réussies"));
     }
 }

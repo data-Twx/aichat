@@ -23,6 +23,7 @@ pub struct Input {
     patched_text: Option<String>,
     last_reply: Option<String>,
     continue_output: Option<String>,
+    resume_hint: Option<String>,
     regenerate: bool,
     medias: Vec<String>,
     data_urls: HashMap<String, String>,
@@ -43,6 +44,7 @@ impl Input {
             patched_text: None,
             last_reply: None,
             continue_output: None,
+            resume_hint: None,
             regenerate: false,
             medias: Default::default(),
             data_urls: Default::default(),
@@ -124,6 +126,7 @@ impl Input {
             patched_text: None,
             last_reply,
             continue_output: None,
+            resume_hint: None,
             regenerate: false,
             medias,
             data_urls,
@@ -191,6 +194,14 @@ impl Input {
             None => output.to_string(),
         };
         self.continue_output = Some(output);
+    }
+
+    pub fn resume_hint(&self) -> Option<&str> {
+        self.resume_hint.as_deref()
+    }
+
+    pub fn set_resume_hint(&mut self, hint: String) {
+        self.resume_hint = Some(hint);
     }
 
     pub fn regenerate(&self) -> bool {
@@ -274,6 +285,12 @@ impl Input {
                 MessageRole::Assistant,
                 MessageContent::ToolCalls(tool_calls.clone()),
             ))
+        }
+        if let Some(hint) = &self.resume_hint {
+            messages.push(Message::new(
+                MessageRole::User,
+                MessageContent::Text(hint.clone()),
+            ));
         }
         Ok(messages)
     }
@@ -551,4 +568,23 @@ fn read_media_to_data_url(image_path: &str) -> Result<String> {
     let data_url = format!("data:{mime_type};base64,{encoded_image}");
 
     Ok(data_url)
+}
+
+#[cfg(test)]
+mod tests_resume {
+    use super::*;
+    use crate::config::Config;
+    use parking_lot::RwLock;
+    use std::sync::Arc;
+
+    #[test]
+    fn resume_hint_is_injected_as_last_user_message() {
+        let config: GlobalConfig = Arc::new(RwLock::new(Config::default()));
+        let mut input = Input::from_str(&config, "Corriger le test", None);
+        input.set_resume_hint("Reprise après la pause de 40 tours".into());
+        let messages = input.build_messages().unwrap();
+        let last = messages.last().unwrap();
+        assert!(last.role.is_user());
+        assert_eq!(last.content.to_text(), "Reprise après la pause de 40 tours");
+    }
 }
