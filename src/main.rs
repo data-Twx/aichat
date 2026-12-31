@@ -234,10 +234,15 @@ async fn start_directive(
 }
 
 async fn start_interactive(config: &GlobalConfig, accueil: bool) -> Result<()> {
-    if accueil && !crate::repl::run_accueil(config, create_abort_signal()).await? {
-        return Ok(());
-    }
-    crate::repl::run_tui(config, create_abort_signal()).await?;
+    let intro = if accueil {
+        match crate::repl::run_accueil(config, create_abort_signal()).await? {
+            Some(lignes) => lignes,
+            None => return Ok(()),
+        }
+    } else {
+        vec![]
+    };
+    crate::repl::run_tui(config, create_abort_signal(), intro).await?;
     config.write().exit_session()
 }
 

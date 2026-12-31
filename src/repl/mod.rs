@@ -1,4 +1,5 @@
 mod accueil;
+mod analyse;
 mod completer;
 mod tui;
 pub use accueil::run_accueil;

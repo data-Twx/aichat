@@ -138,12 +138,35 @@ async fn switch_session(config: &GlobalConfig, target: Option<&str>) -> Result<V
     Ok(seed_history(config))
 }
 
+/// Nombre maximal de commandes affichées dans le menu déroulant.
+const MENU_MAX: usize = 8;
+
+/// Commandes proposées tant que la saisie commence par un point sans espace.
+fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) -> Vec<(String, String)> {
+    if !input.starts_with('.') || input.contains(char::is_whitespace) {
+        return vec![];
+    }
+    completer
+        .complete(input, input.len())
+        .into_iter()
+        .take(MENU_MAX)
+        .map(|suggestion| {
+            (
+                suggestion.value.trim_end().to_string(),
+                suggestion.description.unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
 fn draw(
     out: &mut std::io::Stdout,
     config: &GlobalConfig,
     history: &[String],
     input: &str,
     scroll: usize,
+    menu: &[(String, String)],
+    menu_sel: usize,
 ) -> Result<()> {
     let (width, height) = terminal::size()?;
     let width = width as usize;
@@ -220,6 +243,17 @@ fn draw(
     for (i, (line, color)) in wrapped.iter().enumerate() {
         queue!(out, MoveTo(sidebar_width as u16, (i + 3) as u16), SetForegroundColor(accent(*color)), Print(truncate(line, chat_width)), ResetColor)?;
     }
+    let menu_rows = menu.len().min(height.saturating_sub(8));
+    for (offset, (name, description)) in menu.iter().take(menu_rows).enumerate() {
+        let row = height - 3 - menu_rows + offset;
+        let text = truncate(&format!("  {name:<14} {description}"), width);
+        queue!(out, MoveTo(0, row as u16), Clear(ClearType::UntilNewLine))?;
+        if offset == menu_sel {
+            queue!(out, SetAttribute(Attribute::Reverse), Print(text), SetAttribute(Attribute::Reset))?;
+        } else {
+            queue!(out, SetForegroundColor(accent(Color::Cyan)), Print(text), ResetColor)?;
+        }
+    }
     queue!(out, MoveTo(0, (height - 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate(&format!("── SAISIE {}", "─".repeat(width)), width)), ResetColor)?;
     let prompt_line = if input.is_empty() { "  › ".to_string() } else { format!("  › {input}") };
     let visible = wrap_line(&prompt_line, width).pop().unwrap_or_default();
@@ -274,25 +308,69 @@ async fn switch_by_digit(config: &GlobalConfig, digit: char, history: &mut Vec<S
     }
 }
 
-pub async fn run_tui(config: &GlobalConfig, abort_signal: AbortSignal) -> Result<()> {
+pub async fn run_tui(
+    config: &GlobalConfig,
+    abort_signal: AbortSignal,
+    intro: Vec<String>,
+) -> Result<()> {
     if !*IS_STDOUT_TERMINAL {
         bail!("Aucun TTY pour le TUI");
     }
     let mut out = stdout();
-    let mut history: Vec<String> = seed_history(config);
+    let mut history: Vec<String> = intro;
+    history.extend(seed_history(config));
     let mut input = String::new();
     let mut scroll: usize = 0;
     let mut completer = super::completer::ReplCompleter::new(config);
+    let mut menu_sel: usize = 0;
+    let mut last_input = String::new();
+    let mut menu_closed_for: Option<String> = None;
 
     enter_screen(&mut out)?;
     let result: Result<()> = async {
         loop {
-            draw(&mut out, config, &history, &input, scroll)?;
+            if last_input != input {
+                menu_sel = 0;
+                last_input = input.clone();
+            }
+            let menu = if menu_closed_for.as_deref() == Some(input.as_str()) {
+                vec![]
+            } else {
+                menu_entries(&mut completer, &input)
+            };
+            if menu_sel >= menu.len() {
+                menu_sel = 0;
+            }
+            draw(&mut out, config, &history, &input, scroll, &menu, menu_sel)?;
             let Event::Key(key) = event::read()? else {
                 continue;
             };
             if key.kind == KeyEventKind::Release {
                 continue;
+            }
+            if !menu.is_empty() {
+                match key.code {
+                    KeyCode::Up => {
+                        menu_sel = (menu_sel + menu.len() - 1) % menu.len();
+                        continue;
+                    }
+                    KeyCode::Down => {
+                        menu_sel = (menu_sel + 1) % menu.len();
+                        continue;
+                    }
+                    KeyCode::Tab => {
+                        input = format!("{} ", menu[menu_sel].0);
+                        continue;
+                    }
+                    KeyCode::Esc => {
+                        menu_closed_for = Some(input.clone());
+                        continue;
+                    }
+                    KeyCode::Enter => {
+                        input = menu[menu_sel].0.clone();
+                    }
+                    _ => {}
+                }
             }
             match key.code {
                 KeyCode::Esc => {
@@ -400,7 +478,7 @@ pub async fn run_tui(config: &GlobalConfig, abort_signal: AbortSignal) -> Result
                     }
                     if let Some((".codefile", Some(description))) = parse_command(&line) {
                         history.push("Génération des fichiers… Ctrl+C pour interrompre.".into());
-                        draw(&mut out, config, &history, &input, scroll)?;
+                        draw(&mut out, config, &history, &input, scroll, &[], 0)?;
                         terminal::disable_raw_mode()?;
                         abort_signal.reset();
                         let result =
@@ -476,7 +554,7 @@ pub async fn run_tui(config: &GlobalConfig, abort_signal: AbortSignal) -> Result
                         continue;
                     }
                     history.push("Réponse en cours… Ctrl+C pour interrompre.".into());
-                    draw(&mut out, config, &history, &input, scroll)?;
+                    draw(&mut out, config, &history, &input, scroll, &[], 0)?;
                     // Garder l’écran alternatif : les sorties des outils ne
                     // doivent pas se retrouver dans l’historique du terminal.
                     terminal::disable_raw_mode()?;
