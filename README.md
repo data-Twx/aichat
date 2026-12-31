@@ -4,7 +4,7 @@ Fork français non officiel d’[AIChat 0.30.0](https://github.com/sigoden/aicha
 
 Le binaire s’appelle **`aichat-code`**. L’interface, les messages et la documentation sont en français. Les identifiants techniques (options CLI, noms des commandes `.…`, clés de configuration) restent compatibles avec AIChat.
 
-> Dépôt du fork : [data-Twx/aichat](https://github.com/data-Twx/aichat) · Projet amont : [sigoden/aichat](https://github.com/sigoden/aichat)
+> Dépôt du fork : [data-Twx/aichat-code](https://github.com/data-Twx/aichat-code) · Projet amont : [sigoden/aichat](https://github.com/sigoden/aichat)
 
 ![TUI AIChat Code](assets/tui.png)
 
@@ -12,10 +12,12 @@ Le binaire s’appelle **`aichat-code`**. L’interface, les messages et la docu
 
 | Domaine | Apport du fork |
 |---|---|
-| **TUI unique** | Le chat interactif est un TUI plein écran : colonne gauche (dossier courant, RAG installés, sessions), onglets de sessions, historique coloré, saisie pleine largeur. |
+| **Écran d’accueil** | Au lancement, `aichat-code` demande le dossier de travail (avec une analyse locale de ce dossier, affichée seulement), puis l’agent à démarrer : `code`, `analyst`, `plan`, reprise d’une session ou sans agent. Taper `.` dans la saisie ouvre un menu déroulant des commandes. |
+| **TUI unique** | Le chat interactif est un TUI plein écran : colonne gauche (dossier courant, RAG installés, sessions), onglets de sessions, historique coloré, saisie pleine largeur. Chaque appel d’outil apparaît dans l’historique (`⚙ fs_read AGENTS.md → 592 caractères`). |
 | **Sessions** | Reprise d’une session là où elle s’était arrêtée, dans des onglets (`Alt+0..9`), création d’une nouvelle session avec `Ctrl+T`. |
 | **Agents simplifiés** | `.agent new <nom> <consigne>` crée, sauvegarde et active un agent en une ligne. Il hérite des outils du rôle actif : avec `.role %code%`, il reçoit `use_tools: all`. |
-| **Outils fichiers intégrés** | `fs_read`, `fs_write`, `fs_edit`, `fs_list` exécutés par AIChat Code lui-même, sans script externe. |
+| **Outils fichiers intégrés** | `fs_read`, `fs_write`, `fs_edit`, `fs_list` (récursif au besoin) exécutés par AIChat Code lui-même, sans script externe. `fs_read` signale quand un fichier est tronqué. |
+| **Commandes shell** | `cmd_run` exécute une commande dans le dossier courant, uniquement au niveau `rwx-`, après confirmation explicite de l’utilisateur (délai de 300 s). Les erreurs d’outils sont renvoyées au modèle, qui peut corriger. |
 | **Permissions `.perm`** | Niveaux `r--` (lecture seule), `rw-` (lecture/écriture dans le répertoire courant), `rwx-` (accès complet). |
 | **ChatGPT Plus/Pro en OAuth** | Fournisseur `chatgpt` avec connexion OAuth (`aichat-code --chatgpt-login`), jetons stockés en `0600` et rafraîchis automatiquement, catalogue de modèles récupéré selon le compte. |
 | **Génération de code** | `.codefile "<description>"` écrit un ou plusieurs fichiers dans le répertoire courant ; les agents équipés de `fs_write`/`fs_edit` créent et modifient des projets complets. |
@@ -26,8 +28,8 @@ Le binaire s’appelle **`aichat-code`**. L’interface, les messages et la docu
 Prérequis : [Rust et Cargo](https://rust-lang.org/tools/install/).
 
 ```bash
-git clone git@github.com:data-Twx/aichat.git
-cd aichat
+git clone git@github.com:data-Twx/aichat-code.git
+cd aichat-code
 cargo install --locked --path .
 aichat-code --version
 ```
@@ -58,6 +60,8 @@ clients:
         supports_function_calling: true
 ```
 
+Sans option, `aichat-code` ouvre l’écran d’accueil décrit plus haut. Les options `--code` (`-c`), `--execute` (`-e`), `--agent`, `--session`, `--rag` ou une macro lancent directement le mode demandé, sans accueil.
+
 `aichat-code --list-models` affiche le catalogue du fournisseur ; `aichat-code --model chatgpt:gpt-6-luna` ou `.model` dans le TUI permettent de choisir un modèle parmi ceux du compte. La liste exacte dépend de l’abonnement et du compte.
 
 ## Le TUI en action
@@ -70,12 +74,12 @@ Dans le TUI :
 
 1. `.role` (ou `.role <nom>`) choisit un rôle. Ici `%code%`.
 2. `.agent new dev Tu es un agent de développement…` crée, enregistre et active l’agent `dev`. Comme le rôle actif est `%code%`, l’agent hérite de tous les outils (`use_tools: all`).
-3. `.tools` affiche les outils disponibles pour le rôle ou l’agent actif : `fs_read`, `fs_write`, `fs_edit`, `fs_list`.
+3. `.tools` affiche les outils disponibles pour le rôle ou l’agent actif : `fs_read`, `fs_write`, `fs_edit`, `fs_list`, `cmd_run`.
 
 Les outils sont aussi activables à la main dans la configuration de l’agent (`agents/<nom>/config.yaml`) :
 
 ```yaml
-use_tools: fs_read,fs_list,fs_write,fs_edit
+use_tools: fs_read,fs_list,fs_write,fs_edit,cmd_run
 ```
 
 ### Créer une application avec l’agent
@@ -116,6 +120,8 @@ L’agent appelle `fs_write` pour créer `Cargo.toml` et `src/main.rs` ; le TUI 
 | `.file <fichier\|dossier\|url\|commande>` | Joindre des entrées au prochain message |
 | `.info`, `.set`, `.delete`, `.copy`, `.continue`, `.regenerate`, `.exit` | Commandes AIChat habituelles |
 
+Dans la saisie, une ligne qui commence par `.` ouvre un menu déroulant des commandes : `↑`/`↓` pour choisir, `Tab` pour compléter, `Entrée` pour lancer, `Échap` pour fermer. Après 40 tours d’outils d’affilée, le TUI fait une pause : tapez `continue` pour reprendre.
+
 Raccourcis : `Entrée` envoyer · `Échap` ou `Ctrl+D` quitter · `Ctrl+P` palette de commandes · `Ctrl+T` nouvelle session · `Alt+0..9` onglets · `Tab` compléter une commande · `PgUp`/`PgDn`/`Home`/`End` parcourir l’historique. Dans le TUI, une ligne commençant par `.` est exécutée comme commande AIChat, pas envoyée au modèle ; `/help` et `help` sont acceptés comme raccourcis vers `.help`.
 
 ## Niveaux de permissions `.perm`
@@ -125,6 +131,8 @@ Raccourcis : `Entrée` envoyer · `Échap` ou `Ctrl+D` quitter · `Ctrl+P` palet
 | `r--` | Lecture seule dans le répertoire courant (le dossier de config d’AIChat Code et le dossier temporaire restent accessibles) |
 | `rw-` | Lecture et écriture dans le répertoire courant |
 | `rwx-` | Accès complet, partout sur le système de fichiers (niveau par défaut, comportement historique) |
+
+`cmd_run` n’est disponible qu’au niveau `rwx-` et demande toujours une confirmation avant d’exécuter la commande.
 
 Le niveau peut être réglé par `.perm <niveau>`, `.set perm_level <niveau>`, la clé `perm_level` de `config.yaml` ou la variable `AICHAT_PERM_LEVEL`. Les contrôles couvrent les lectures `.file`/`-f`, les écritures d’édition, `.codefile` et les arguments de chemin des outils d’agent. Un outil externe personnalisé reste responsable de ses propres contrôles d’accès : `.perm` n’est pas un bac à sable système.
 
@@ -139,11 +147,11 @@ Le niveau peut être réglé par `.perm <niveau>`, `.set perm_level <niveau>`, l
 
 ## Vérifications du fork
 
-- `cargo test --locked --offline` : 27 tests unitaires (dont outils `fs_*`, permissions `.perm`, parsing `.codefile` multi-fichiers, présentation et couleurs du TUI, jetons OAuth créés en `0600`).
+- `cargo test --locked --offline` : 41 tests unitaires (dont outils `fs_*` et `cmd_run`, permissions `.perm`, parsing `.codefile` multi-fichiers, écran d’accueil, analyse de dossier, menu des commandes, lignes d’outils du TUI, jetons OAuth créés en `0600`).
 - Démonstrations vérifiées en réel sur ce fork : agent `dev` créé depuis le TUI, calculatrice Rust générée puis compilée, session reprise dans un onglet. Les captures utilisent un dossier et des noms de sessions synthétiques.
 
 ## Licence et crédits
 
-Copyright (c) 2023-2025 aichat-developers. Adaptation française et modifications : contributeurs du fork [data-Twx/aichat](https://github.com/data-Twx/aichat).
+Copyright (c) 2023-2025 aichat-developers. Adaptation française et modifications : contributeurs du fork [data-Twx/aichat-code](https://github.com/data-Twx/aichat-code).
 
 AIChat est distribué sous licence MIT ou Apache 2.0, au choix. Voir [LICENSE-APACHE](LICENSE-APACHE) et [LICENSE-MIT](LICENSE-MIT).
