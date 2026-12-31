@@ -557,3 +557,77 @@ pub fn complete_agent_variables(agent_name: &str) -> Vec<(String, Option<String>
         })
         .collect()
 }
+
+const BUILTIN_AGENTS: [(&str, &str, &str); 3] = [
+    (
+        "code",
+        include_str!("../../assets/agents/code/index.yaml"),
+        include_str!("../../assets/agents/code/config.yaml"),
+    ),
+    (
+        "analyst",
+        include_str!("../../assets/agents/analyst/index.yaml"),
+        include_str!("../../assets/agents/analyst/config.yaml"),
+    ),
+    (
+        "plan",
+        include_str!("../../assets/agents/plan/index.yaml"),
+        include_str!("../../assets/agents/plan/config.yaml"),
+    ),
+];
+
+const BUILTIN_AGENTS_MARKER: &str = ".agents-integres";
+
+pub fn install_builtin_agents() -> Result<()> {
+    let marker = Config::functions_dir().join(BUILTIN_AGENTS_MARKER);
+    if marker.exists() {
+        return Ok(());
+    }
+    for (name, index, config) in BUILTIN_AGENTS {
+        let index_path = Config::agent_functions_dir(name).join("index.yaml");
+        if !index_path.exists() {
+            ensure_parent_exists(&index_path)?;
+            std::fs::write(&index_path, index)?;
+        }
+        let config_path = Config::agent_config_file(name);
+        if !config_path.exists() {
+            ensure_parent_exists(&config_path)?;
+            std::fs::write(&config_path, config)?;
+        }
+    }
+    let registry = Config::functions_dir().join("agents.txt");
+    ensure_parent_exists(&registry)?;
+    let names: Vec<&str> = BUILTIN_AGENTS.iter().map(|(name, _, _)| *name).collect();
+    std::fs::write(&registry, format!("{}\n", names.join("\n")))?;
+    std::fs::write(&marker, "")?;
+    Ok(())
+}
+
+pub fn is_builtin_agent(name: &str) -> bool {
+    BUILTIN_AGENTS.iter().any(|(builtin, _, _)| *builtin == name)
+}
+
+pub fn unregister_agent(name: &str) -> Result<()> {
+    let registry = Config::functions_dir().join("agents.txt");
+    let contents = read_to_string(&registry).unwrap_or_default();
+    let kept: Vec<&str> = contents
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && *line != name)
+        .collect();
+    std::fs::write(&registry, format!("{}\n", kept.join("\n")))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod builtin_agent_tests {
+    use super::is_builtin_agent;
+
+    #[test]
+    fn builtin_agents_are_protected() {
+        assert!(is_builtin_agent("code"));
+        assert!(is_builtin_agent("analyst"));
+        assert!(is_builtin_agent("plan"));
+        assert!(!is_builtin_agent("mon-agent"));
+    }
+}

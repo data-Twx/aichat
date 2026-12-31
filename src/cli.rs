@@ -23,12 +23,6 @@ pub struct Cli {
     /// Sélectionner un modèle LLM
     #[clap(short, long)]
     pub model: Option<String>,
-    /// Utiliser la consigne système
-    #[clap(long)]
-    pub prompt: Option<String>,
-    /// Sélectionner un rôle
-    #[clap(short, long)]
-    pub role: Option<String>,
     /// Démarrer ou rejoindre une session
     #[clap(short = 's', long)]
     pub session: Option<Option<String>>,
@@ -80,9 +74,6 @@ pub struct Cli {
     /// Lister tous les modèles de chat disponibles
     #[clap(long)]
     pub list_models: bool,
-    /// Lister tous les rôles
-    #[clap(long)]
-    pub list_roles: bool,
     /// Lister toutes les sessions
     #[clap(long)]
     pub list_sessions: bool,

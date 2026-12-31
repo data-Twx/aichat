@@ -45,7 +45,6 @@ async fn main() -> Result<()> {
     let info_flag = cli.info
         || cli.sync_models
         || cli.list_models
-        || cli.list_roles
         || cli.list_agents
         || cli.list_rags
         || cli.list_macros
@@ -62,6 +61,7 @@ async fn main() -> Result<()> {
 
 async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()> {
     let abort_signal = create_abort_signal();
+    config::install_builtin_agents()?;
 
     if cli.chatgpt_login {
         return crate::client::chatgpt_login(&config).await;
@@ -76,11 +76,6 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         for model in list_models(&config.read(), ModelType::Chat) {
             println!("{}", model.id());
         }
-        return Ok(());
-    }
-    if cli.list_roles {
-        let roles = Config::list_roles(true).join("\n");
-        println!("{roles}");
         return Ok(());
     }
     if cli.list_agents {
@@ -121,11 +116,7 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
         config.write().agent_variables = None;
         ret?;
     } else {
-        if let Some(prompt) = &cli.prompt {
-            config.write().use_prompt(prompt)?;
-        } else if let Some(name) = &cli.role {
-            config.write().use_role(name)?;
-        } else if cli.execute {
+        if cli.execute {
             config.write().use_role(SHELL_ROLE)?;
         } else if cli.code {
             config.write().use_role(CODE_ROLE)?;
@@ -191,7 +182,13 @@ async fn run(config: GlobalConfig, cli: Cli, text: Option<String>) -> Result<()>
             if !*IS_STDOUT_TERMINAL {
                 bail!("Aucun TTY pour le REPL")
             }
-            start_interactive(&config).await
+            let accueil = !(cli.code
+                || cli.execute
+                || cli.agent.is_some()
+                || cli.session.is_some()
+                || cli.rag.is_some()
+                || cli.macro_name.is_some());
+            start_interactive(&config, accueil).await
         }
     }
 }
@@ -236,7 +233,10 @@ async fn start_directive(
     Ok(())
 }
 
-async fn start_interactive(config: &GlobalConfig) -> Result<()> {
+async fn start_interactive(config: &GlobalConfig, accueil: bool) -> Result<()> {
+    if accueil && !crate::repl::run_accueil(config, create_abort_signal()).await? {
+        return Ok(());
+    }
     crate::repl::run_tui(config, create_abort_signal()).await?;
     config.write().exit_session()
 }

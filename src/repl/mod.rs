@@ -1,5 +1,7 @@
+mod accueil;
 mod completer;
 mod tui;
+pub use accueil::run_accueil;
 pub use tui::run_tui;
 
 use crate::client::{call_chat_completions, call_chat_completions_streaming};
@@ -20,7 +22,7 @@ const CODEFILE_PROMPT: &str = "Tu es un générateur de fichiers de code. À par
 d’abord une ligne « FILE: <chemin relatif du fichier> », puis un seul bloc de code Markdown contenant tout le contenu du fichier. \
 Répète ce motif pour chaque fichier. Aucun texte avant ni après, aucun commentaire d’explication hors du code.";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 35]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
         ReplCommand::new(".tools", "Lister les outils du rôle ou agent actif", AssertState::pass()),
@@ -31,39 +33,6 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
             AssertState::False(StateFlags::AGENT),
         ),
         ReplCommand::new(".model", "Changer de modèle LLM", AssertState::pass()),
-        ReplCommand::new(
-            ".prompt",
-            "Définir un rôle temporaire avec une consigne",
-            AssertState::False(StateFlags::SESSION | StateFlags::AGENT),
-        ),
-        ReplCommand::new(
-            ".role",
-            "Créer ou basculer vers un rôle",
-            AssertState::False(StateFlags::SESSION | StateFlags::AGENT),
-        ),
-        ReplCommand::new(
-            ".info role",
-            "Afficher les informations du rôle",
-            AssertState::True(StateFlags::ROLE),
-        ),
-        ReplCommand::new(
-            ".edit role",
-            "Modifier le rôle actif",
-            AssertState::TrueFalse(StateFlags::ROLE, StateFlags::SESSION),
-        ),
-        ReplCommand::new(
-            ".save role",
-            "Enregistrer le rôle actif dans un fichier",
-            AssertState::TrueFalse(
-                StateFlags::ROLE,
-                StateFlags::SESSION_EMPTY | StateFlags::SESSION,
-            ),
-        ),
-        ReplCommand::new(
-            ".exit role",
-            "Quitter le rôle actif",
-            AssertState::TrueFalse(StateFlags::ROLE, StateFlags::SESSION),
-        ),
         ReplCommand::new(
             ".session",
             "Démarrer ou basculer vers une session",
@@ -233,16 +202,9 @@ pub async fn run_repl_command(
     }
     match parse_command(line) {
         Some((cmd, args)) => match cmd {
-            ".help" => match args {
-                Some("role") => dump_role_help(config),
-                _ => dump_repl_help(config),
-            },
+            ".help" => dump_repl_help(config),
             ".tools" => println!("{}", tools_help(config)),
             ".info" => match args {
-                Some("role") => {
-                    let info = config.read().role_info()?;
-                    print!("{info}");
-                }
                 Some("session") => {
                     let info = config.read().session_info()?;
                     print!("{info}");
@@ -278,39 +240,6 @@ pub async fn run_repl_command(
                 Some(value) => {
                     config.write().set_perm_level(value.trim())?;
                     println!("{}", config.read().perm_info());
-                }
-            },
-            ".prompt" => match args {
-                Some(text) => {
-                    config.write().use_prompt(text)?;
-                }
-                None => println!("Utilisation : .prompt <texte>..."),
-            },
-            ".role" => match args {
-                Some(args) => match args.split_once(['\n', ' ']) {
-                    Some((name, text)) => {
-                        let role = config.read().retrieve_role(name.trim())?;
-                        let input = Input::from_str(config, text, Some(role));
-                        ask(config, abort_signal.clone(), input, false, true).await?;
-                    }
-                    None => {
-                        let name = args;
-                        if !Config::has_role(name) {
-                            config.write().new_role(name)?;
-                        }
-                        config.write().use_role(name)?;
-                    }
-                },
-                None => {
-                    if config.read().macro_flag {
-                        println!(
-                            r#"Utilisation :
-    .role <nom>                     # Si le rôle existe, bascule vers lui ; sinon, en crée un nouveau
-    .role <nom> [texte]...          # Bascule temporairement vers le rôle, envoie le texte, puis revient"#
-                        )
-                    } else {
-                        config.write().select_role()?;
-                    }
                 }
             },
             ".session" => {
@@ -414,14 +343,11 @@ pub async fn run_repl_command(
                 }
             },
             ".save" => match split_first_arg(args) {
-                Some(("role", name)) => {
-                    config.write().save_role(name)?;
-                }
                 Some(("session", name)) => {
                     config.write().save_session(name)?;
                 }
                 _ => {
-                    println!(r#"Utilisation : .save <role|session> [nom]"#)
+                    println!(r#"Utilisation : .save session [nom]"#)
                 }
             },
             ".edit" => {
@@ -431,9 +357,6 @@ pub async fn run_repl_command(
                 match args {
                     Some("config") => {
                         config.read().edit_config()?;
-                    }
-                    Some("role") => {
-                        config.write().edit_role()?;
                     }
                     Some("session") => {
                         config.write().edit_session()?;
@@ -445,7 +368,7 @@ pub async fn run_repl_command(
                         config.write().edit_agent_config()?;
                     }
                     _ => {
-                        println!(r#"Utilisation : .edit <config|role|session|rag-docs|agent-config>"#)
+                        println!(r#"Utilisation : .edit <config|session|rag-docs|agent-config>"#)
                     }
                 }
             }
@@ -572,7 +495,7 @@ pub async fn run_repl_command(
                     Config::delete(config, args)?;
                 }
                 _ => {
-                    println!("Utilisation : .delete <role|session|rag|macro|agent-data>")
+                    println!("Utilisation : .delete <session|rag|macro|agent|agent-data>")
                 }
             },
             ".copy" => {
@@ -589,9 +512,6 @@ pub async fn run_repl_command(
                 set_text(&output).context("Échec de la copie de la dernière réponse")?;
             }
             ".exit" => match args {
-                Some("role") => {
-                    config.write().exit_role()?;
-                }
                 Some("session") => {
                     if config.read().agent.is_some() {
                         config.write().exit_agent_session()?;
@@ -776,20 +696,6 @@ fn unknown_command() -> Result<()> {
     bail!(r#"Commande inconnue. Tapez ".help" pour plus d’aide."#);
 }
 
-fn active_role(config: &GlobalConfig) -> Option<(String, String)> {
-    let cfg = config.read();
-    if let Some(role) = &cfg.role {
-        return Some((role.name().to_string(), role.export()));
-    }
-    if let Some(session) = &cfg.session {
-        if let Some(name) = session.role_name() {
-            let role = session.to_role();
-            return Some((name.to_string(), role.export()));
-        }
-    }
-    None
-}
-
 fn available_command_names(config: &GlobalConfig) -> Vec<&'static str> {
     let state = config.read().state();
     REPL_COMMANDS
@@ -799,37 +705,8 @@ fn available_command_names(config: &GlobalConfig) -> Vec<&'static str> {
         .collect()
 }
 
-fn dump_role_help_text(config: &GlobalConfig) -> String {
-    let Some((name, prompt)) = active_role(config) else {
-        return "Aucun rôle actif.\nPour en choisir un : .role (liste sélectionnable), .role <nom>, ou .prompt <consigne temporaire>.".to_string();
-    };
-    let model = config.read().current_model().id().to_string();
-    let specific = match name.as_str() {
-        "%code%" => "Réponses en code uniquement, sans explications ni commentaires. Pour écrire le code dans des fichiers : .codefile \"<description>\" (crée aussi les dossiers parents), ou passez au rôle %functions% pour laisser le modèle utiliser fs_write.",
-        "%shell%" => "Réponses limitées à une seule commande shell, sans description. Pour exécuter une commande générée en langage naturel, utilisez plutôt aichat -e \"<tâche>\" dans un terminal.",
-        "%explain-shell%" => "Explique brièvement une commande shell ; utilisé par le mode -e (choix « décrire »).",
-        "%functions%" => "Outillage intégré actif : le modèle peut utiliser fs_read, fs_write, fs_edit et fs_list pour lire et écrire des fichiers dans le périmètre autorisé par .perm. Demandez-lui par exemple : « crée un fichier calc.py qui… ».",
-        "%create-title%" => "Rôle interne : génère le titre court des sessions nommées automatiquement.",
-        "%create-prompt%" => "Aide à créer et optimiser des prompts (cadre CO-STAR) : décrivez l’objectif, le rôle produit le prompt.",
-        _ => "Ce rôle personnalise les réponses du modèle selon la consigne ci-dessous.",
-    };
-    let prompt_excerpt: String = prompt.chars().take(600).collect();
-    format!(
-        "Rôle actif : {name}\nModèle : {model}\n\nCe que ce rôle permet :\n{specific}\n\nConsigne du rôle :\n{prompt_excerpt}\n\nActions utiles maintenant :\n- Décrivez votre tâche en langage naturel.\n- .codefile \"<description>\" : génère un ou plusieurs fichiers dans le répertoire courant.\n- .file <fichiers...> : joint des fichiers existants au prochain prompt (ne crée rien ; pour une commande comme mkdir, utilisez les backticks : .file `mkdir -p dossier`).\n- {}\n\nCommandes disponibles dans cet état : {}",
-        config.read().perm_info(),
-        available_command_names(config).join(", "),
-    )
-}
-
-fn dump_role_help(config: &GlobalConfig) {
-    println!("{}", dump_role_help_text(config));
-}
-
 fn dump_repl_help_text(config: &GlobalConfig) -> String {
     let mut context: Vec<String> = vec![];
-    if let Some((name, _)) = active_role(config) {
-        context.push(format!("rôle {name} (.help role pour les explications)"));
-    }
     let cfg = config.read();
     if let Some(agent) = &cfg.agent {
         context.push(format!("agent {}", agent.name()));
@@ -849,7 +726,7 @@ fn dump_repl_help_text(config: &GlobalConfig) -> String {
         .collect::<Vec<String>>()
         .join("\n");
     format!(
-        "État actuel : {}\nCommandes disponibles maintenant : {}\n\n{head}\n\nTapez ::: pour démarrer l’édition multi-lignes, tapez ::: pour la terminer.\nAppuyez sur Ctrl+C pour annuler la réponse, Ctrl+D pour quitter le REPL.\nTapez .help role pour une aide adaptée au rôle actif.",
+        "État actuel : {}\nCommandes disponibles maintenant : {}\n\n{head}\n\nTapez ::: pour démarrer l’édition multi-lignes, tapez ::: pour la terminer.\nAppuyez sur Ctrl+C pour annuler la réponse, Ctrl+D pour quitter le REPL.",
         context.join(", "),
         available.join(", "),
     )
@@ -957,8 +834,8 @@ mod tests {
     #[test]
     fn test_process_command_line() {
         assert_eq!(parse_command(" ."), Some((".", None)));
-        assert_eq!(parse_command(" .role"), Some((".role", None)));
-        assert_eq!(parse_command(" .role  "), Some((".role", None)));
+        assert_eq!(parse_command(" .model"), Some((".model", None)));
+        assert_eq!(parse_command(" .model  "), Some((".model", None)));
         assert_eq!(
             parse_command(" .set dry_run true"),
             Some((".set", Some("dry_run true")))

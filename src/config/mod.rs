@@ -3,7 +3,7 @@ mod input;
 mod role;
 mod session;
 
-pub use self::agent::{complete_agent_variables, list_agents, Agent, AgentVariables};
+pub use self::agent::{complete_agent_variables, install_builtin_agents, is_builtin_agent, list_agents, unregister_agent, Agent, AgentVariables};
 pub use self::input::Input;
 pub use self::role::{
     Role, RoleLike, CODE_ROLE, CREATE_TITLE_ROLE, EXPLAIN_SHELL_ROLE, SHELL_ROLE,
@@ -717,7 +717,7 @@ impl Config {
             "session" => (config.read().sessions_dir(), Some(".yaml")),
             "rag" => (Self::rags_dir(), Some(".yaml")),
             "macro" => (Self::macros_dir(), Some(".yaml")),
-            "agent-data" => (Self::agents_data_dir(), None),
+            "agent-data" | "agent" => (Self::agents_data_dir(), None),
             _ => bail!("Type inconnu '{kind}'"),
         };
         let names = match read_dir(&dir) {
@@ -737,6 +737,9 @@ impl Config {
                             }
                         }
                     }
+                }
+                if kind == "agent-data" || kind == "agent" {
+                    names.retain(|name| !is_builtin_agent(name));
                 }
                 names.sort_unstable();
                 names
@@ -769,10 +772,22 @@ impl Config {
                     })?;
                 }
                 None => {
-                    let path = dir.join(name);
+                    if is_builtin_agent(&name) {
+                        bail!("L’agent '{name}' fait partie du programme et ne peut pas être supprimé");
+                    }
+                    let path = dir.join(&name);
                     remove_dir_all(&path).with_context(|| {
                         format!("Échec de la suppression de '{kind}' à '{}'", path.display())
                     })?;
+                    if kind == "agent" {
+                        let definition = Self::agent_functions_dir(&name);
+                        if definition.exists() {
+                            remove_dir_all(&definition).with_context(|| {
+                                format!("Échec de la suppression de la définition de l’agent '{name}'")
+                            })?;
+                        }
+                        unregister_agent(&name)?;
+                    }
                 }
             }
         }
@@ -2062,7 +2077,7 @@ impl Config {
                         .collect()
                 }
                 ".delete" => {
-                    map_completion_values(vec!["role", "session", "rag", "macro", "agent-data"])
+                    map_completion_values(vec!["role", "session", "rag", "macro", "agent", "agent-data"])
                 }
                 _ => vec![],
             };

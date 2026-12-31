@@ -63,16 +63,6 @@ fn history_color(line: &str) -> Color {
 
 fn header_line(config: &GlobalConfig) -> String {
     let cfg = config.read();
-    let role = cfg
-        .role
-        .as_ref()
-        .map(|r| r.name().to_string())
-        .or_else(|| {
-            cfg.session
-                .as_ref()
-                .and_then(|s| s.role_name().map(|n| n.to_string()))
-        })
-        .unwrap_or_else(|| "-".to_string());
     let agent = cfg
         .agent
         .as_ref()
@@ -84,7 +74,7 @@ fn header_line(config: &GlobalConfig) -> String {
         .map(|s| s.name().to_string())
         .unwrap_or_else(|| "-".to_string());
     format!(
-        "◆ aichat-code   │   {}   │   .perm {}   │   rôle {role}   │   agent {agent}   │   session {session}",
+        "◆ aichat-code   │   {}   │   .perm {}   │   agent {agent}   │   session {session}",
         cfg.current_model().id(),
         cfg.perm_level()
     )
@@ -248,7 +238,7 @@ fn clear_for_prompt(out: &mut std::io::Stdout) -> Result<()> {
     Ok(())
 }
 
-fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
+pub(super) fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
     terminal::enable_raw_mode()?;
     if let Err(err) = execute!(out, EnterAlternateScreen, Hide) {
         let _ = terminal::disable_raw_mode();
@@ -257,7 +247,7 @@ fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
     Ok(())
 }
 
-fn leave_screen(out: &mut std::io::Stdout) -> Result<()> {
+pub(super) fn leave_screen(out: &mut std::io::Stdout) -> Result<()> {
     let screen = execute!(out, LeaveAlternateScreen, Show, ResetColor);
     let raw = terminal::disable_raw_mode();
     screen?;
@@ -395,7 +385,6 @@ pub async fn run_tui(config: &GlobalConfig, abort_signal: AbortSignal) -> Result
                     let line = std::mem::take(&mut input);
                     let line = match line.trim() {
                         "help" | "/help" => ".help".to_string(),
-                        "help role" | "/help role" => ".help role".to_string(),
                         "outils" | "/tools" => ".tools".to_string(),
                         _ => line,
                     };
@@ -445,11 +434,9 @@ pub async fn run_tui(config: &GlobalConfig, abort_signal: AbortSignal) -> Result
                                 scroll = rows.saturating_sub(height.saturating_sub(4) as usize);
                                 continue;
                             }
-                            ".help role" => Some(super::dump_role_help_text(config)),
                             ".tools" => Some(super::tools_help(config)),
                             ".perm" => Some(config.read().perm_info()),
                             ".info" => config.read().sysinfo().ok(),
-                            ".info role" => config.read().role_info().ok(),
                             ".info session" => config.read().session_info().ok(),
                             ".info rag" => config.read().rag_info().ok(),
                             ".info agent" => config.read().agent_info().ok(),
@@ -553,7 +540,7 @@ fn requested_directory(line: &str) -> Option<(&str, bool)> {
     })
 }
 
-fn change_directory(value: &str, infer: bool) -> Result<PathBuf> {
+pub(super) fn change_directory(value: &str, infer: bool) -> Result<PathBuf> {
     let value = value.trim().trim_matches(['"', '\'', '`']);
     if value.is_empty() {
         bail!("Utilisation : .cd <chemin>");
