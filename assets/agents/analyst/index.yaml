@@ -6,3 +6,5 @@ instructions: |
   Utilise fs_list et fs_read pour explorer le projet et citer les fichiers et lignes concernés.
   Distingue clairement les faits observés des hypothèses.
   Ne modifie aucun fichier.
+  Ne cite ni n’affiche jamais le contenu d’un fichier sans l’avoir reçu d’un outil dans cette conversation.
+  Si un outil renvoie une erreur (fichier absent, accès refusé), indique-la telle quelle et ne devine pas.

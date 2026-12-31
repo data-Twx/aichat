@@ -110,8 +110,10 @@ fn seed_history(config: &GlobalConfig) -> Vec<String> {
         "Tapez votre demande puis Entrée. Échap pour quitter, Ctrl+T nouvelle session, Alt+1..9 onglets.".to_string(),
     ];
     if let Some(last) = config.read().last_message.clone() {
-        if !last.output.is_empty() {
-            lines.extend(format!("aichat> {}", last.output).lines().map(str::to_owned));
+        let reponse = crate::utils::strip_think_tag(&last.output);
+        let reponse = reponse.trim_start();
+        if !reponse.is_empty() {
+            lines.extend(format!("aichat> {reponse}").lines().map(str::to_owned));
         }
     }
     lines
@@ -567,11 +569,11 @@ pub async fn run_tui(
                         Ok(files) => {
                             history.extend(files);
                             if let Some(last) = config.read().last_message.clone() {
-                                if !last.output.is_empty() {
+                                let reponse = crate::utils::strip_think_tag(&last.output);
+                                let reponse = reponse.trim_start();
+                                if !reponse.is_empty() {
                                     history.extend(
-                                        format!("aichat> {}", last.output)
-                                            .lines()
-                                            .map(str::to_owned),
+                                        format!("aichat> {reponse}").lines().map(str::to_owned),
                                     );
                                 }
                             }

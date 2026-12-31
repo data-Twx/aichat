@@ -323,6 +323,22 @@ fn avec_terminal_normal<T>(prompt: impl FnOnce() -> T) -> Result<T> {
     Ok(resultat)
 }
 
+/// Largeur de la zone centrée et longueur utile d’une ligne dans le cadre.
+fn largeur_cadre(cols: usize) -> usize {
+    cols.saturating_sub(4).clamp(20, 64)
+}
+
+/// Texte coupé à `largeur` caractères puis complété pour remplir la largeur.
+fn remplir(texte: &str, largeur: usize) -> String {
+    let coupe: String = texte.chars().take(largeur).collect();
+    format!("{coupe:<largeur$}")
+}
+
+/// Position horizontale d’un texte centré dans `cols` colonnes.
+fn colonne_centre(texte: &str, cols: usize) -> u16 {
+    (cols.saturating_sub(texte.chars().count()) / 2) as u16
+}
+
 fn draw(
     out: &mut std::io::Stdout,
     titre: &str,
@@ -332,44 +348,109 @@ fn draw(
     aide: &str,
     message: &str,
 ) -> Result<()> {
-    let (width, height) = terminal::size()?;
-    queue!(out, Clear(ClearType::All), MoveTo(0, 0))?;
-    if width as usize >= 30 {
-        for ligne in TITRE {
-            queue!(out, SetForegroundColor(Color::Cyan), Print(ligne), Print("\r\n"))?;
-        }
+    let (cols, rows) = terminal::size()?;
+    let (cols, rows) = (cols as usize, rows as usize);
+    let logo: Vec<&str> = if cols >= 30 {
+        TITRE.to_vec()
     } else {
-        queue!(out, SetForegroundColor(Color::Cyan), Print("AICHAT-CODE\r\n"))?;
+        vec!["AICHAT-CODE"]
+    };
+    let largeur = largeur_cadre(cols);
+    let interieur = largeur - 2;
+    // Hauteur : logo, vide, cadre (haut, titre, vide, choix, bas), vide, dossier, aide, message.
+    let visibles = lignes
+        .len()
+        .min(rows.saturating_sub(logo.len() + 13).max(3))
+        .max(1);
+    let total = logo.len() + 1 + visibles + 5 + 1 + 3;
+    let y0 = rows.saturating_sub(total) / 2;
+    let x0 = cols.saturating_sub(largeur) / 2;
+
+    queue!(out, Clear(ClearType::All))?;
+    let mut y = y0;
+    for ligne in &logo {
+        queue!(
+            out,
+            MoveTo(colonne_centre(ligne, cols), y as u16),
+            SetForegroundColor(Color::Cyan),
+            Print(ligne)
+        )?;
+        y += 1;
+    }
+    y += 1;
+
+    queue!(
+        out,
+        MoveTo(x0 as u16, y as u16),
+        ResetColor,
+        Print(format!("┌{}┐", "─".repeat(interieur)))
+    )?;
+    y += 1;
+    queue!(
+        out,
+        MoveTo(x0 as u16, y as u16),
+        SetAttribute(Attribute::Bold),
+        Print(format!("│{}│", remplir(&format!(" {titre}"), interieur))),
+        SetAttribute(Attribute::Reset)
+    )?;
+    y += 1;
+    queue!(out, MoveTo(x0 as u16, y as u16), Print(format!("│{}│", " ".repeat(interieur))))?;
+    y += 1;
+
+    let debut = (selection + 1).saturating_sub(visibles);
+    for index in 0..visibles {
+        let texte = match lignes.get(debut + index) {
+            Some(ligne) => {
+                let marque = if debut + index == selection { "› " } else { "  " };
+                format!("{marque}{ligne}")
+            }
+            None => String::new(),
+        };
+        let contenu = format!("│{}│", remplir(&texte, interieur));
+        if debut + index == selection && debut + index < lignes.len() {
+            queue!(
+                out,
+                MoveTo(x0 as u16, y as u16),
+                SetAttribute(Attribute::Reverse),
+                Print(contenu),
+                SetAttribute(Attribute::Reset)
+            )?;
+        } else {
+            queue!(out, MoveTo(x0 as u16, y as u16), Print(contenu))?;
+        }
+        y += 1;
     }
     queue!(
         out,
-        ResetColor,
-        SetAttribute(Attribute::Bold),
-        Print(format!("{titre}\r\n")),
-        SetAttribute(Attribute::Reset),
-        Print(format!("Dossier : {dossier}\r\n\r\n"))
+        MoveTo(x0 as u16, y as u16),
+        Print(format!("└{}┘", "─".repeat(interieur)))
     )?;
+    y += 2;
 
-    let visibles = (height as usize).saturating_sub(10).max(3);
-    let debut = (selection + 1).saturating_sub(visibles);
-    for (index, ligne) in lignes.iter().enumerate().skip(debut).take(visibles) {
-        let texte = format!("{}{}", if index == selection { "› " } else { "  " }, ligne);
-        if index == selection {
-            queue!(out, SetAttribute(Attribute::Reverse), Print(texte), SetAttribute(Attribute::Reset))?;
-        } else {
-            queue!(out, Print(texte))?;
-        }
-        queue!(out, Print("\r\n"))?;
-    }
-    queue!(out, Print("\r\n"), Print(format!("{aide}\r\n")))?;
+    let dossier_ligne = format!("Dossier : {dossier}");
+    queue!(
+        out,
+        MoveTo(colonne_centre(&dossier_ligne, cols), y as u16),
+        SetForegroundColor(Color::DarkGrey),
+        Print(&dossier_ligne)
+    )?;
+    y += 1;
+    queue!(
+        out,
+        MoveTo(colonne_centre(aide, cols), y as u16),
+        SetForegroundColor(Color::DarkGrey),
+        Print(aide)
+    )?;
+    y += 1;
     if !message.is_empty() {
         queue!(
             out,
+            MoveTo(colonne_centre(message, cols), y as u16),
             SetForegroundColor(Color::Yellow),
-            Print(format!("{message}\r\n")),
-            ResetColor
+            Print(message)
         )?;
     }
+    queue!(out, ResetColor)?;
     out.flush()?;
     Ok(())
 }

@@ -11,6 +11,9 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc,
+    time::Duration,
 };
 
 #[cfg(windows)]
@@ -29,7 +32,11 @@ pub fn eval_tool_calls(config: &GlobalConfig, mut calls: Vec<ToolCall>) -> Resul
     }
     let mut is_all_null = true;
     for call in calls {
-        let mut result = call.eval(config)?;
+        // Une erreur d’outil est renvoyée au modèle, qui doit la signaler à l’utilisateur.
+        let mut result = match call.eval(config) {
+            Ok(value) => value,
+            Err(err) => json!({"error": format!("{err:#}")}),
+        };
         if result.is_null() {
             result = json!("DONE");
         } else {
@@ -325,7 +332,7 @@ pub fn run_llm_function(
 }
 
 pub fn is_builtin_tool(name: &str) -> bool {
-    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list")
+    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list" | "cmd_run")
 }
 
 fn schema(properties: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonSchema {
@@ -394,10 +401,22 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
             agent: false,
         },
         FunctionDeclaration {
+            name: "cmd_run".to_string(),
+            description: "Exécuter une commande shell dans le dossier courant. L’utilisateur doit confirmer chaque commande. Disponible au niveau .perm rwx- seulement.".to_string(),
+            parameters: schema(
+                vec![("commande", "string", "Commande shell à exécuter, par exemple « cargo test »")],
+                &["commande"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
             name: "fs_list".to_string(),
             description: "Lister les entrées d’un répertoire".to_string(),
             parameters: schema(
-                vec![("path", "string", "Répertoire à lister (défaut : répertoire courant)")],
+                vec![
+                    ("path", "string", "Répertoire à lister (défaut : répertoire courant)"),
+                    ("recursif", "boolean", "Lister aussi les sous-dossiers (défaut : false)"),
+                ],
                 &[],
             ),
             agent: false,
@@ -418,7 +437,18 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
             config.read().perm_guard_read(Path::new(path))?;
             let content = fs::read_to_string(path)
                 .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
-            let content: String = content.chars().take(100_000).collect();
+            let total = content.chars().count();
+            let content: String = content.chars().take(LECTURE_MAX_CARACTERES).collect();
+            if total > LECTURE_MAX_CARACTERES {
+                return Ok(json!({
+                    "path": path,
+                    "content": content,
+                    "tronque": true,
+                    "avertissement": format!(
+                        "Fichier tronqué : {LECTURE_MAX_CARACTERES} caractères sur {total}. Lisez-le par parties si nécessaire."
+                    )
+                }));
+            }
             Ok(json!({"path": path, "content": content}))
         }
         "fs_write" => {
@@ -463,20 +493,138 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
         "fs_list" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             config.read().perm_guard_read(Path::new(path))?;
+            let recursif = args.get("recursif").and_then(|v| v.as_bool()).unwrap_or(false);
             let mut entries: Vec<String> = vec![];
-            for entry in fs::read_dir(path)
-                .with_context(|| format!("Impossible de lister le répertoire '{path}'"))?
-                .flatten()
-            {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let suffix = if entry.path().is_dir() { "/" } else { "" };
-                entries.push(format!("{name}{suffix}"));
-            }
+            let mut tronque = false;
+            lister_dossier(Path::new(path), "", recursif, 0, &mut entries, &mut tronque)
+                .with_context(|| format!("Impossible de lister le répertoire '{path}'"))?;
             entries.sort();
+            if tronque {
+                return Ok(json!({
+                    "path": path,
+                    "entries": entries,
+                    "tronque": true,
+                    "avertissement": format!("Liste limitée à {LISTE_MAX_ENTREES} entrées. Listez un sous-dossier précis.")
+                }));
+            }
             Ok(json!({"path": path, "entries": entries}))
+        }
+        "cmd_run" => {
+            let commande = arg_str(args, "commande", name)?;
+            let level = config.read().perm_level().to_string();
+            if level != "rwx-" {
+                bail!("Exécution refusée : le niveau .perm est {level}, rwx- est requis pour lancer une commande.");
+            }
+            if !confirmer_commande(commande) {
+                bail!("Commande refusée par l’utilisateur : {commande}");
+            }
+            executer_commande(commande)
         }
         _ => bail!("Outil intégré inconnu : {name}"),
     }
+}
+
+/// Délai maximal d’une commande lancée par l’agent.
+const COMMANDE_DELAI: Duration = Duration::from_secs(300);
+/// Taille maximale de la sortie renvoyée au modèle ; la fin est conservée (erreurs de build).
+const COMMANDE_SORTIE_MAX: usize = 20_000;
+
+/// Demande à l’utilisateur de confirmer la commande. Sans terminal interactif, refus.
+fn confirmer_commande(commande: &str) -> bool {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    let brut = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
+    if brut {
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+    let reponse = inquire::Confirm::new(&format!(
+        "L’agent demande d’exécuter cette commande dans le dossier courant :\n  {commande}\nAutoriser ?"
+    ))
+    .with_default(false)
+    .prompt();
+    if brut {
+        let _ = crossterm::terminal::enable_raw_mode();
+    }
+    matches!(reponse, Ok(true))
+}
+
+/// Lance la commande via `sh -c` dans le dossier courant, avec délai et sortie bornée.
+fn executer_commande(commande: &str) -> Result<Value> {
+    let enfant = Command::new("sh")
+        .arg("-c")
+        .arg(commande)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("Impossible de lancer la commande : {commande}"))?;
+    let (envoi, reception) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = envoi.send(enfant.wait_with_output());
+    });
+    let sortie = match reception.recv_timeout(COMMANDE_DELAI) {
+        Ok(resultat) => resultat.with_context(|| format!("Échec de la commande : {commande}"))?,
+        Err(_) => bail!("Délai dépassé ({} s) pour la commande : {commande}", COMMANDE_DELAI.as_secs()),
+    };
+    let texte = format!(
+        "{}{}",
+        String::from_utf8_lossy(&sortie.stdout),
+        String::from_utf8_lossy(&sortie.stderr)
+    );
+    let total = texte.chars().count();
+    let texte: String = if total > COMMANDE_SORTIE_MAX {
+        texte.chars().skip(total - COMMANDE_SORTIE_MAX).collect()
+    } else {
+        texte
+    };
+    Ok(json!({
+        "commande": commande,
+        "code": sortie.status.code().unwrap_or(-1),
+        "sortie": texte,
+        "tronque": total > COMMANDE_SORTIE_MAX,
+    }))
+}
+
+/// Limites de lecture et de listing, pour garder les réponses d’outils raisonnables.
+const LECTURE_MAX_CARACTERES: usize = 100_000;
+const LISTE_MAX_ENTREES: usize = 300;
+const LISTE_PROFONDEUR_MAX: usize = 6;
+const DOSSIERS_IGNORES_LISTING: [&str; 8] =
+    [".git", "target", "node_modules", ".venv", "venv", "__pycache__", "dist", ".ua"];
+
+/// Liste les entrées d’un dossier, en récursif si demandé, en ignorant les dossiers
+/// générés et cachés. S’arrête proprement à `LISTE_MAX_ENTREES`.
+fn lister_dossier(
+    dossier: &Path,
+    prefixe: &str,
+    recursif: bool,
+    profondeur: usize,
+    entries: &mut Vec<String>,
+    tronque: &mut bool,
+) -> std::io::Result<()> {
+    for entry in fs::read_dir(dossier)?.flatten() {
+        if entries.len() >= LISTE_MAX_ENTREES {
+            *tronque = true;
+            return Ok(());
+        }
+        let nom = entry.file_name().to_string_lossy().to_string();
+        if nom.starts_with('.') || DOSSIERS_IGNORES_LISTING.contains(&nom.as_str()) {
+            continue;
+        }
+        let chemin = entry.path();
+        let relatif = format!("{prefixe}{nom}");
+        if chemin.is_dir() {
+            entries.push(format!("{relatif}/"));
+            if recursif && profondeur < LISTE_PROFONDEUR_MAX {
+                lister_dossier(&chemin, &format!("{relatif}/"), recursif, profondeur + 1, entries, tronque)?;
+            }
+        } else {
+            entries.push(relatif);
+        }
+    }
+    Ok(())
 }
 
 fn tool_is_write(name: &str) -> bool {
@@ -573,6 +721,76 @@ mod tests {
         let mut cfg = Config::default();
         cfg.perm_level = level.to_string();
         Arc::new(RwLock::new(cfg))
+    }
+
+    #[test]
+    fn fs_list_recursive_skips_generated_dirs_and_fs_read_flags_truncation() {
+        let cfg = test_config("rwx-");
+        let dir = std::env::temp_dir().join(format!("aichat-list-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.join("target/ignore.rs"), "").unwrap();
+        let chemin = dir.to_string_lossy().to_string();
+
+        let call = ToolCall::new("fs_list".into(), json!({"path": chemin, "recursif": false}), None);
+        let out = call.eval(&cfg).unwrap();
+        let entrees: Vec<String> = out["entries"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        assert_eq!(entrees, vec!["src/".to_string()]);
+
+        let call = ToolCall::new("fs_list".into(), json!({"path": chemin, "recursif": true}), None);
+        let out = call.eval(&cfg).unwrap();
+        let entrees: Vec<String> = out["entries"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        assert!(entrees.contains(&"src/main.rs".to_string()));
+        assert!(!entrees.iter().any(|e| e.contains("target")));
+
+        let fichier = dir.join("long.txt");
+        std::fs::write(&fichier, "a".repeat(LECTURE_MAX_CARACTERES + 5)).unwrap();
+        let call = ToolCall::new("fs_read".into(), json!({"path": fichier.to_string_lossy()}), None);
+        let out = call.eval(&cfg).unwrap();
+        assert_eq!(out["tronque"], true);
+        assert!(out["avertissement"].as_str().unwrap().contains("tronqué"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn executer_commande_returns_exit_code_and_output() {
+        let out = executer_commande("echo bonjour; echo erreur 1>&2; exit 3").unwrap();
+        assert_eq!(out["code"], 3);
+        let sortie = out["sortie"].as_str().unwrap();
+        assert!(sortie.contains("bonjour"));
+        assert!(sortie.contains("erreur"));
+    }
+
+    #[test]
+    fn cmd_run_is_refused_without_full_permission_and_without_confirmation() {
+        let lecture = test_config("rw-");
+        let call = ToolCall::new("cmd_run".into(), json!({"commande": "echo bonjour"}), None);
+        let erreur = call.eval(&lecture).unwrap_err().to_string();
+        assert!(erreur.contains("rwx-"), "{erreur}");
+
+        // En test, stdin n’est pas un terminal : la confirmation est refusée.
+        let cfg = test_config("rwx-");
+        let call = ToolCall::new("cmd_run".into(), json!({"commande": "echo bonjour"}), None);
+        let erreur = call.eval(&cfg).unwrap_err().to_string();
+        assert!(erreur.contains("refusée par l’utilisateur"), "{erreur}");
+    }
+
+    #[test]
+    fn missing_file_error_is_returned_to_the_model() {
+        let cfg = test_config("rwx-");
+        let file = std::env::temp_dir().join(format!("aichat-absent-{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let call = ToolCall::new(
+            "fs_read".into(),
+            json!({"path": file.to_string_lossy()}),
+            None,
+        );
+        let results = eval_tool_calls(&cfg, vec![call]).unwrap();
+        assert_eq!(results.len(), 1);
+        let erreur = results[0].output["error"].as_str().unwrap_or_default();
+        assert!(erreur.contains("Impossible de lire"), "{erreur}");
     }
 
     #[test]

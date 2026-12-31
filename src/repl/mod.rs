@@ -570,7 +570,7 @@ async fn ask(
     }
 
     let mut files = vec![];
-    for _ in 0..16 {
+    for _ in 0..TOURS_OUTILS_MAX {
         let client = input.create_client()?;
         config.write().before_chat_completion(&input)?;
         let (output, tool_results) = if print && input.stream() {
@@ -587,6 +587,7 @@ async fn ask(
             return Ok(files);
         }
         for result in &tool_results {
+            files.push(ligne_outil(result));
             if matches!(result.call.name.as_str(), "fs_write" | "fs_edit") {
                 if let Some(path) = result.output.get("path").and_then(|path| path.as_str()) {
                     files.push(format!("✓ Fichier modifié : {path}"));
@@ -595,8 +596,62 @@ async fn ask(
         }
         input = input.merge_tool_results(output, tool_results);
     }
-    bail!("Limite de 16 tours d’appels d’outils atteinte pour cette demande.")
+    // Pause sans perdre le travail : la session garde l’historique et les fichiers déjà écrits.
+    files.push(format!(
+        "⏸ Pause après {TOURS_OUTILS_MAX} tours d’outils. Écrivez « continue » pour reprendre."
+    ));
+    Ok(files)
 }
+
+/// Une ligne d’historique par appel d’outil : nom, cible, puis résultat ou erreur.
+fn ligne_outil(result: &crate::function::ToolResult) -> String {
+    let nom = result.call.name.as_str();
+    let arguments = match &result.call.arguments {
+        serde_json::Value::String(texte) => {
+            serde_json::from_str(texte.as_str()).unwrap_or(serde_json::Value::Null)
+        }
+        valeur => valeur.clone(),
+    };
+    let cible = ["path", "commande"]
+        .iter()
+        .find_map(|cle| arguments.get(*cle).and_then(|v| v.as_str()))
+        .unwrap_or_default();
+    let entete = if cible.is_empty() {
+        format!("⚙ {nom}")
+    } else {
+        format!("⚙ {nom} {cible}")
+    };
+    if let Some(erreur) = result.output.get("error").and_then(|v| v.as_str()) {
+        return format!("{entete} — ✗ {erreur}");
+    }
+    let sortie = &result.output;
+    match nom {
+        "cmd_run" => format!(
+            "{entete} → code {}",
+            sortie.get("code").and_then(|v| v.as_i64()).unwrap_or(-1)
+        ),
+        "fs_read" => {
+            let caracteres = sortie
+                .get("content")
+                .and_then(|v| v.as_str())
+                .map(|texte| texte.chars().count())
+                .unwrap_or_default();
+            format!("{entete} → {caracteres} caractères")
+        }
+        "fs_list" => {
+            let entrees = sortie
+                .get("entries")
+                .and_then(|v| v.as_array())
+                .map(|liste| liste.len())
+                .unwrap_or_default();
+            format!("{entete} → {entrees} entrées")
+        }
+        _ => format!("{entete} → ok"),
+    }
+}
+
+/// Nombre maximal de tours d’outils par demande avant une pause propre.
+const TOURS_OUTILS_MAX: usize = 40;
 
 fn tools_help(config: &GlobalConfig) -> String {
     let cfg = config.read();
@@ -926,5 +981,33 @@ mod tests {
             split_args_text(r#".\file.txt C:\dir\file.txt"#, true),
             (vec![".\\file.txt".into(), "C:\\dir\\file.txt".into()], "")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_outils {
+    use super::*;
+    use crate::function::{ToolCall, ToolResult};
+    use serde_json::json;
+
+    #[test]
+    fn tool_lines_show_target_and_outcome() {
+        let lecture = ToolResult::new(
+            ToolCall::new("fs_read".into(), json!({"path": "AGENTS.md"}), None),
+            json!({"path": "AGENTS.md", "content": "abc"}),
+        );
+        assert_eq!(ligne_outil(&lecture), "⚙ fs_read AGENTS.md → 3 caractères");
+
+        let erreur = ToolResult::new(
+            ToolCall::new("fs_read".into(), json!("{\"path\":\"absent.md\"}"), None),
+            json!({"error": "Impossible de lire le fichier 'absent.md'"}),
+        );
+        assert!(ligne_outil(&erreur).starts_with("⚙ fs_read absent.md — ✗ Impossible"));
+
+        let commande = ToolResult::new(
+            ToolCall::new("cmd_run".into(), json!({"commande": "ls"}), None),
+            json!({"code": 0, "sortie": "AGENTS.md\n"}),
+        );
+        assert_eq!(ligne_outil(&commande), "⚙ cmd_run ls → code 0");
     }
 }
