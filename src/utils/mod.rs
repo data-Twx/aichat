@@ -37,6 +37,8 @@ pub static CODE_BLOCK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?ms)```\w*(.*)```").unwrap());
 pub static THINK_TAG_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?s)^\s*<think>.*?</think>(\s*|$)").unwrap());
+pub static THINK_CONTENT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)^\s*<think>(.*?)</think>").unwrap());
 pub static IS_STDOUT_TERMINAL: LazyLock<bool> = LazyLock::new(|| std::io::stdout().is_terminal());
 pub static NO_COLOR: LazyLock<bool> = LazyLock::new(|| {
     env::var("NO_COLOR")
@@ -96,6 +98,13 @@ pub fn estimate_token_length(text: &str) -> usize {
 
 pub fn strip_think_tag(text: &str) -> Cow<'_, str> {
     THINK_TAG_RE.replace_all(text, "")
+}
+
+/// Contenu du bloc `<think>` de début de réponse, s’il est présent et non vide.
+pub fn extract_think_tag(text: &str) -> Option<String> {
+    let capture = THINK_CONTENT_RE.captures(text).ok()??;
+    let contenu = capture.get(1)?.as_str().trim();
+    (!contenu.is_empty()).then(|| contenu.to_string())
 }
 
 pub fn extract_code_block(text: &str) -> &str {
@@ -229,6 +238,16 @@ pub fn decode_bin<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extract_think_tag_returns_reasoning_only_when_present() {
+        assert_eq!(
+            super::extract_think_tag("<think>\nÉtape 1\n</think>\n\nRéponse"),
+            Some("Étape 1".to_string())
+        );
+        assert_eq!(super::extract_think_tag("<think></think>Réponse"), None);
+        assert_eq!(super::extract_think_tag("Réponse sans raisonnement"), None);
+    }
+
     use super::*;
 
     #[test]

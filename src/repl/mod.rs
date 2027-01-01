@@ -592,6 +592,11 @@ async fn ask_avec_progres(
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "?".into());
     for tour in 1..=TOURS_OUTILS_MAX {
+        emettre(
+            &mut files,
+            &progres,
+            format!("⏳ Réflexion… (tour {tour}/{TOURS_OUTILS_MAX})"),
+        );
         let client = input.create_client()?;
         config.write().before_chat_completion(&input)?;
         let (output, tool_results) = if print && input.stream() {
@@ -599,6 +604,11 @@ async fn ask_avec_progres(
         } else {
             call_chat_completions(&input, print, false, client.as_ref(), abort_signal.clone()).await?
         };
+        if let Some(raisonnement) = crate::utils::extract_think_tag(&output) {
+            for ligne in raisonnement.lines() {
+                emettre(&mut files, &progres, format!("💭 {ligne}"));
+            }
+        }
         config
             .write()
             .after_chat_completion(&input, &output, &tool_results)?;
