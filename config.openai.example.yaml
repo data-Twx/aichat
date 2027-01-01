@@ -1,0 +1,18 @@
+# Exemple de configuration avec OpenAI (GPT-6.1 Terra).
+# 1. Copier ce fichier dans ~/.config/aichat-code/config.yaml (ou le dossier historique ~/.config/aichat/).
+# 2. Remplacer VOTRE_CLE_API par votre clé OpenAI.
+# 3. Pour un autre modèle, changer la valeur de `model` et la liste `models`.
+
+model: openai:gpt-6.1-terra
+temperature: null
+stream: true
+save_session: null
+
+clients:
+  - type: openai
+    api_key: VOTRE_CLE_API
+    # api_base: https://api.openai.com/v1   # Optionnel, valeur par défaut
+    # organization_id: org-xxx              # Optionnel
+    models:
+      - name: gpt-6.1-terra
+        supports_function_calling: true
