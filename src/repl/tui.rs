@@ -56,6 +56,14 @@ fn history_color(line: &str) -> Color {
         Color::Red
     } else if line.starts_with('✓') {
         Color::Green
+    } else if line.starts_with("🧠") {
+        Color::Magenta
+    } else if line.starts_with('▏') {
+        Color::DarkGrey
+    } else if line.starts_with('│') {
+        Color::Yellow
+    } else if line.starts_with('┌') || line.starts_with('└') {
+        Color::DarkGrey
     } else {
         Color::Reset
     }
@@ -138,6 +146,28 @@ async fn switch_session(config: &GlobalConfig, target: Option<&str>) -> Result<V
         config.write().use_session(Some(name))?;
     }
     Ok(seed_history(config))
+}
+
+/// Réponse finale mise en forme : le code est encadré, sans les balises ``` brutes.
+fn mise_en_forme_reponse(reponse: &str) -> Vec<String> {
+    let mut lignes = vec![];
+    let mut dans_code = false;
+    for ligne in reponse.lines() {
+        if ligne.trim_start().starts_with("```") {
+            if dans_code {
+                lignes.push("└".to_string());
+            } else {
+                let langue = ligne.trim().trim_start_matches('`');
+                lignes.push(format!("┌ code {langue}").trim_end().to_string());
+            }
+            dans_code = !dans_code;
+        } else if dans_code {
+            lignes.push(format!("│ {ligne}"));
+        } else {
+            lignes.push(ligne.to_string());
+        }
+    }
+    lignes
 }
 
 /// Ajoute une progression reçue : une ligne terminée rejoint l’historique, un fragment reste en cours.
@@ -650,9 +680,11 @@ pub async fn run_tui(
                                 let reponse = crate::utils::strip_think_tag(&last.output);
                                 let reponse = reponse.trim_start();
                                 if !reponse.is_empty() {
-                                    history.extend(
-                                        format!("aichat> {reponse}").lines().map(str::to_owned),
-                                    );
+                                    let mut lignes = mise_en_forme_reponse(reponse);
+                                    if let Some(premiere) = lignes.first_mut() {
+                                        *premiere = format!("aichat> {premiere}");
+                                    }
+                                    history.extend(lignes);
                                 }
                             }
                         }
@@ -732,6 +764,12 @@ mod tests {
         assert_eq!(truncate("été", 2), "ét");
         assert_eq!(wrap_line("ab界c", 4), vec!["ab界", "c"]);
         assert_eq!(wrap_line("a\u{1b}b", 10), vec!["ab"]);
+    }
+
+    #[test]
+    fn answer_code_blocks_are_framed() {
+        let lignes = mise_en_forme_reponse("Voici :\n```rust\nfn main() {}\n```\nFin");
+        assert_eq!(lignes, vec!["Voici :", "┌ code rust", "│ fn main() {}", "└", "Fin"]);
     }
 
     #[test]

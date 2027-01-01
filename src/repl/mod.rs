@@ -614,8 +614,9 @@ async fn ask_avec_progres(
         };
         if !en_direct {
             if let Some(raisonnement) = crate::utils::extract_think_tag(&output) {
+                emettre(&mut files, &progres, "🧠 Raisonnement".to_string());
                 for ligne in raisonnement.lines() {
-                    emettre(&mut files, &progres, format!("💭 {ligne}"));
+                    emettre(&mut files, &progres, format!("▏ {ligne}"));
                 }
             }
         }
@@ -629,6 +630,11 @@ async fn ask_avec_progres(
         }
         for result in &tool_results {
             emettre(&mut files, &progres, ligne_outil_avec_contexte(result, tour, &cwd));
+            if result.call.name == "cmd_run" {
+                for ligne in bloc_sortie_commande(&result.output) {
+                    emettre(&mut files, &progres, ligne);
+                }
+            }
             if matches!(result.call.name.as_str(), "fs_write" | "fs_edit") {
                 if let Some(path) = result.output.get("path").and_then(|path| path.as_str()) {
                     emettre(&mut files, &progres, format!("✓ Fichier modifié : {path}"));
@@ -663,6 +669,23 @@ fn emettre(
         let _ = tx.send(Progres::Ligne(ligne.clone()));
     }
     files.push(ligne);
+}
+
+/// Sortie d’une commande shell dans un encadré : code de retour, puis les dernières lignes.
+fn bloc_sortie_commande(sortie: &serde_json::Value) -> Vec<String> {
+    const LIGNES_MAX: usize = 12;
+    let code = sortie.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
+    let texte = sortie.get("sortie").and_then(|v| v.as_str()).unwrap_or_default();
+    let lignes: Vec<&str> = texte.lines().collect();
+    let mut bloc = vec![format!("┌ sortie · code {code}")];
+    if lignes.len() > LIGNES_MAX {
+        bloc.push(format!("│ … {} lignes masquées", lignes.len() - LIGNES_MAX));
+    }
+    for ligne in lignes.iter().rev().take(LIGNES_MAX).rev() {
+        bloc.push(format!("│ {ligne}"));
+    }
+    bloc.push("└".to_string());
+    bloc
 }
 
 /// Résumé minimal injecté au modèle lors d’une reprise après la pause de 40 tours.
