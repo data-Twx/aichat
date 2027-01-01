@@ -196,7 +196,10 @@ fn draw(
         out.flush()?;
         return Ok(());
     }
-    queue!(out, Clear(ClearType::All), MoveTo(0, 0))?;
+    for row in 0..height {
+        queue!(out, MoveTo(0, row as u16), Clear(ClearType::CurrentLine))?;
+    }
+    queue!(out, MoveTo(0, 0))?;
     queue!(out, SetForegroundColor(accent(Color::Cyan)), SetAttribute(Attribute::Bold), Print(truncate(&header_line(config), width)), SetAttribute(Attribute::Reset), ResetColor)?;
     let (tabs, saved_sessions) = {
         let cfg = config.read();
@@ -211,7 +214,8 @@ fn draw(
     queue!(out, MoveTo(0, 1), SetForegroundColor(accent(Color::Green)), Print(truncate(&tabs, width)), ResetColor)?;
     queue!(out, MoveTo(0, 2), SetForegroundColor(accent(Color::DarkGrey)), Print("─".repeat(width)), ResetColor)?;
     let sidebar_width = if width >= 70 { (width / 3).min(32) } else { 0 };
-    let chat_width = width - sidebar_width;
+    let panel_width = if width >= 110 { width * 3 / 10 } else { 0 };
+    let chat_width = width - sidebar_width - panel_width;
     let content_rows = height.saturating_sub(6);
     if sidebar_width > 0 {
         let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
@@ -262,6 +266,16 @@ fn draw(
     for (i, (line, color)) in wrapped.iter().enumerate() {
         queue!(out, MoveTo(sidebar_width as u16, (i + 3) as u16), SetForegroundColor(accent(*color)), Print(truncate(line, chat_width)), ResetColor)?;
     }
+    if panel_width > 0 {
+        let x = (width - panel_width) as u16;
+        for row in 0..content_rows {
+            queue!(out, MoveTo(x, (row + 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print("│"), ResetColor)?;
+        }
+        for (row, (line, color)) in lignes_activite(history).iter().take(content_rows).enumerate() {
+            let texte = truncate(&format!(" {line}"), panel_width.saturating_sub(2));
+            queue!(out, MoveTo(x + 1, (row + 3) as u16), SetForegroundColor(accent(*color)), Print(texte), ResetColor)?;
+        }
+    }
     let menu_rows = menu.len().min(height.saturating_sub(8));
     let debut = (menu_sel + 1).saturating_sub(menu_rows);
     for (offset, (name, description)) in menu.iter().skip(debut).take(menu_rows).enumerate() {
@@ -284,6 +298,29 @@ fn draw(
     queue!(out, MoveTo(cursor_x, (height - 2) as u16), Show)?;
     out.flush()?;
     Ok(())
+}
+
+/// Contenu du panneau d’activité, relu depuis l’historique : tour, outils récents, fichiers modifiés.
+fn lignes_activite(history: &[String]) -> Vec<(String, Color)> {
+    let mut lignes = vec![("ACTIVITÉ".to_string(), Color::Cyan)];
+    if let Some(tour) = history.iter().rev().find(|line| line.starts_with("⏳")) {
+        lignes.push((tour.trim_start_matches("⏳ ").to_string(), Color::Yellow));
+    }
+    lignes.push((String::new(), Color::Reset));
+    lignes.push(("Outils récents".to_string(), Color::Cyan));
+    let outils: Vec<&String> = history.iter().filter(|line| line.contains(" ⚙ ")).collect();
+    for line in outils.iter().rev().take(8).rev() {
+        let texte = line.split_once("] ").map(|(_, reste)| reste).unwrap_or(line);
+        let couleur = if texte.contains('✗') { Color::Red } else { Color::Reset };
+        lignes.push((texte.to_string(), couleur));
+    }
+    lignes.push((String::new(), Color::Reset));
+    lignes.push(("Fichiers modifiés".to_string(), Color::Cyan));
+    let fichiers: Vec<&String> = history.iter().filter(|line| line.starts_with("✓ Fichier")).collect();
+    for line in fichiers.iter().rev().take(5).rev() {
+        lignes.push((line.to_string(), Color::Green));
+    }
+    lignes
 }
 
 fn clear_for_prompt(out: &mut std::io::Stdout) -> Result<()> {
@@ -695,6 +732,22 @@ mod tests {
         assert_eq!(truncate("été", 2), "ét");
         assert_eq!(wrap_line("ab界c", 4), vec!["ab界", "c"]);
         assert_eq!(wrap_line("a\u{1b}b", 10), vec!["ab"]);
+    }
+
+    #[test]
+    fn activity_panel_shows_turn_tools_and_modified_files() {
+        let history = vec![
+            "vous> corrige".to_string(),
+            "⏳ Réflexion… (tour 2/40)".to_string(),
+            "[1/40 · /tmp/p] ⚙ fs_read a.rs → 3 caractères".to_string(),
+            "[2/40 · /tmp/p] ⚙ cmd_run cargo test → code 1".to_string(),
+            "✓ Fichier modifié : a.rs".to_string(),
+        ];
+        let lignes = lignes_activite(&history);
+        assert!(lignes.iter().any(|(l, _)| l == "Réflexion… (tour 2/40)"));
+        assert!(lignes.iter().any(|(l, _)| l == "⚙ cmd_run cargo test → code 1"));
+        assert!(lignes.iter().any(|(l, _)| l == "✓ Fichier modifié : a.rs"));
+        assert!(!lignes.iter().any(|(l, _)| l.starts_with("vous>")));
     }
 
     #[test]
