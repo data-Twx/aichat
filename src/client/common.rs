@@ -474,6 +474,86 @@ pub async fn call_chat_completions_streaming(
     }
 }
 
+/// Progression envoyée au TUI pendant un tour : ligne terminée ou fragment en cours.
+#[derive(Debug, Clone)]
+pub enum Progres {
+    Ligne(String),
+    Partiel(String),
+}
+
+/// Streaming pour le TUI : le raisonnement `<think>` est envoyé au fil de l’eau ; la réponse
+/// finale reste affichée à la fin du tour.
+pub async fn call_chat_completions_live(
+    input: &Input,
+    client: &dyn Client,
+    abort_signal: AbortSignal,
+    progres: tokio::sync::mpsc::UnboundedSender<Progres>,
+) -> Result<(String, Vec<ToolResult>)> {
+    let (tx, mut rx) = unbounded_channel();
+    let mut handler = SseHandler::new(tx, abort_signal.clone());
+
+    let envoi = async move {
+        let ret = client.chat_completions_streaming(input, &mut handler).await;
+        let aborted = handler.abort().aborted();
+        (ret, aborted, handler.take())
+    };
+    let transmission = async {
+        let mut tampon = String::new();
+        let mut en_reflexion = false;
+        while let Some(evt) = rx.recv().await {
+            if let SseEvent::Text(texte) = evt {
+                for morceau in texte.split_inclusive('\n') {
+                    tampon.push_str(morceau);
+                    if tampon.ends_with('\n') {
+                        let ligne = tampon.trim_end_matches('\n').to_string();
+                        tampon.clear();
+                        transmettre_reflexion(&ligne, &mut en_reflexion, &progres);
+                    } else if en_reflexion || tampon.contains("<think>") {
+                        let partiel = nettoyer_reflexion(&tampon);
+                        if !partiel.is_empty() {
+                            let _ = progres.send(Progres::Partiel(format!("💭 {partiel}")));
+                        }
+                    }
+                }
+            }
+        }
+        if !tampon.is_empty() {
+            transmettre_reflexion(&tampon, &mut en_reflexion, &progres);
+        }
+    };
+
+    let ((ret, aborted, (text, tool_calls)), _) = tokio::join!(envoi, transmission);
+    if aborted {
+        bail!("Interrompu.");
+    }
+    ret?;
+    Ok((text, eval_tool_calls(client.global_config(), tool_calls)?))
+}
+
+fn nettoyer_reflexion(texte: &str) -> String {
+    texte.replace("<think>", "").replace("</think>", "").trim().to_string()
+}
+
+fn transmettre_reflexion(
+    ligne: &str,
+    en_reflexion: &mut bool,
+    progres: &tokio::sync::mpsc::UnboundedSender<Progres>,
+) {
+    let debut = ligne.contains("<think>");
+    let fin = ligne.contains("</think>");
+    let dans_bloc = *en_reflexion || debut;
+    if debut {
+        *en_reflexion = true;
+    }
+    if fin {
+        *en_reflexion = false;
+    }
+    let propre = nettoyer_reflexion(ligne);
+    if dans_bloc && !propre.is_empty() {
+        let _ = progres.send(Progres::Ligne(format!("💭 {propre}")));
+    }
+}
+
 pub fn noop_prepare_embeddings<T>(_client: &T, _data: &EmbeddingsData) -> Result<RequestData> {
     bail!("Le client ne prend pas en charge l’API embeddings")
 }
@@ -673,4 +753,34 @@ fn prompt_input_string(
     }
     let text = text.prompt()?;
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests_reflexion {
+    use super::*;
+
+    #[test]
+    fn reasoning_lines_are_sent_only_inside_think_block() {
+        let (tx, mut rx) = unbounded_channel();
+        let mut en_reflexion = false;
+        transmettre_reflexion("<think>", &mut en_reflexion, &tx);
+        transmettre_reflexion("Je lis le fichier", &mut en_reflexion, &tx);
+        transmettre_reflexion("</think>", &mut en_reflexion, &tx);
+        transmettre_reflexion("Réponse finale", &mut en_reflexion, &tx);
+        drop(tx);
+        let mut recus = vec![];
+        while let Ok(evt) = rx.try_recv() {
+            if let Progres::Ligne(ligne) = evt {
+                recus.push(ligne);
+            }
+        }
+        assert_eq!(recus, vec!["💭 Je lis le fichier".to_string()]);
+        assert!(!en_reflexion);
+    }
+
+    #[test]
+    fn partial_reasoning_strips_tags() {
+        assert_eq!(nettoyer_reflexion("<think>Je cherche"), "Je cherche");
+        assert_eq!(nettoyer_reflexion("fin</think>"), "fin");
+    }
 }

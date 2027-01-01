@@ -140,6 +140,26 @@ async fn switch_session(config: &GlobalConfig, target: Option<&str>) -> Result<V
     Ok(seed_history(config))
 }
 
+/// Ajoute une progression reçue : une ligne terminée rejoint l’historique, un fragment reste en cours.
+fn appliquer_progres(history: &mut Vec<String>, live: &mut Option<String>, evt: Progres) {
+    match evt {
+        Progres::Ligne(ligne) => {
+            history.push(ligne);
+            *live = None;
+        }
+        Progres::Partiel(partiel) => *live = Some(partiel),
+    }
+}
+
+/// Historique affiché, avec le fragment en cours en fin de liste.
+fn vue_avec_direct(history: &[String], live: &Option<String>) -> Vec<String> {
+    let mut vue = history.to_vec();
+    if let Some(partiel) = live {
+        vue.extend(partiel.lines().map(str::to_owned));
+    }
+    vue
+}
+
 /// Commandes proposées tant que la saisie commence par un point sans espace.
 /// Toute la liste est gardée ; le menu défile pour suivre la sélection.
 fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) -> Vec<(String, String)> {
@@ -561,20 +581,22 @@ pub async fn run_tui(
                     terminal::disable_raw_mode()?;
                     abort_signal.reset();
                     let input_obj = Input::from_str(config, &line, None);
-                    let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                    let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<Progres>();
                     crate::utils::SPINNER_MUET.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let mut live: Option<String> = None;
                     let result = {
                         let appel = super::ask_avec_progres(config, abort_signal.clone(), input_obj, true, false, Some(progres_tx));
                         tokio::pin!(appel);
                         loop {
                             tokio::select! {
                                 res = &mut appel => break res,
-                                Some(ligne) = progres_rx.recv() => {
-                                    history.push(ligne);
+                                Some(evt) = progres_rx.recv() => {
+                                    appliquer_progres(&mut history, &mut live, evt);
                                     while let Ok(suite) = progres_rx.try_recv() {
-                                        history.push(suite);
+                                        appliquer_progres(&mut history, &mut live, suite);
                                     }
-                                    draw(&mut out, config, &history, &input, scroll, &[], 0)?;
+                                    let vue = vue_avec_direct(&history, &live);
+                                    draw(&mut out, config, &vue, &input, scroll, &[], 0)?;
                                 }
                             }
                         }
@@ -583,7 +605,7 @@ pub async fn run_tui(
                     terminal::enable_raw_mode()?;
                     history.remove(marque);
                     while let Ok(suite) = progres_rx.try_recv() {
-                        history.push(suite);
+                        appliquer_progres(&mut history, &mut live, suite);
                     }
                     match result {
                         Ok(_) => {

@@ -5,7 +5,9 @@ mod tui;
 pub use accueil::run_accueil;
 pub use tui::run_tui;
 
-use crate::client::{call_chat_completions, call_chat_completions_streaming};
+use crate::client::{
+    call_chat_completions, call_chat_completions_live, call_chat_completions_streaming, Progres,
+};
 use crate::config::{
     macro_execute, AgentVariables, AssertState, Config, GlobalConfig, Input, LastMessage, Role,
     RoleLike, StateFlags,
@@ -575,7 +577,7 @@ async fn ask_avec_progres(
     mut input: Input,
     with_embeddings: bool,
     print: bool,
-    progres: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    progres: Option<tokio::sync::mpsc::UnboundedSender<Progres>>,
 ) -> Result<Vec<String>> {
     if input.is_empty() {
         return Ok(vec![]);
@@ -599,14 +601,22 @@ async fn ask_avec_progres(
         );
         let client = input.create_client()?;
         config.write().before_chat_completion(&input)?;
-        let (output, tool_results) = if print && input.stream() {
-            call_chat_completions_streaming(&input, client.as_ref(), abort_signal.clone()).await?
-        } else {
-            call_chat_completions(&input, print, false, client.as_ref(), abort_signal.clone()).await?
+        let en_direct = progres.is_some() && input.stream();
+        let (output, tool_results) = match (&progres, en_direct) {
+            (Some(tx), true) => {
+                call_chat_completions_live(&input, client.as_ref(), abort_signal.clone(), tx.clone())
+                    .await?
+            }
+            _ if print && input.stream() => {
+                call_chat_completions_streaming(&input, client.as_ref(), abort_signal.clone()).await?
+            }
+            _ => call_chat_completions(&input, print, false, client.as_ref(), abort_signal.clone()).await?,
         };
-        if let Some(raisonnement) = crate::utils::extract_think_tag(&output) {
-            for ligne in raisonnement.lines() {
-                emettre(&mut files, &progres, format!("💭 {ligne}"));
+        if !en_direct {
+            if let Some(raisonnement) = crate::utils::extract_think_tag(&output) {
+                for ligne in raisonnement.lines() {
+                    emettre(&mut files, &progres, format!("💭 {ligne}"));
+                }
             }
         }
         config
@@ -646,11 +656,11 @@ async fn ask_avec_progres(
 
 fn emettre(
     files: &mut Vec<String>,
-    progres: &Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    progres: &Option<tokio::sync::mpsc::UnboundedSender<Progres>>,
     ligne: String,
 ) {
     if let Some(tx) = progres {
-        let _ = tx.send(ligne.clone());
+        let _ = tx.send(Progres::Ligne(ligne.clone()));
     }
     files.push(ligne);
 }
