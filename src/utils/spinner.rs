@@ -5,6 +5,7 @@ use crossterm::{cursor, queue, style, terminal};
 use std::{
     future::Future,
     io::{stdout, Write},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 use tokio::{
@@ -14,6 +15,9 @@ use tokio::{
     },
     time::interval,
 };
+
+/// Vrai pendant l’interface TUI : la progression est affichée dans l’historique, pas en bas.
+pub static SPINNER_MUET: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Default)]
 pub struct SpinnerInner {
@@ -25,7 +29,7 @@ impl SpinnerInner {
     const DATA: [&'static str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
     fn step(&mut self) -> Result<()> {
-        if !*IS_STDOUT_TERMINAL || self.message.is_empty() {
+        if !*IS_STDOUT_TERMINAL || self.message.is_empty() || SPINNER_MUET.load(Ordering::Relaxed) {
             return Ok(());
         }
         let mut writer = stdout();
@@ -54,6 +58,9 @@ impl SpinnerInner {
             return Ok(());
         }
         self.message.clear();
+        if SPINNER_MUET.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         let mut writer = stdout();
         queue!(
             writer,

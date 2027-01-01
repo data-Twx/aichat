@@ -46,6 +46,72 @@ pub enum Entree {
     Saisir,
 }
 
+/// Lettres en blocs 5×5 (`#` = plein) pour le grand logo de l’accueil.
+fn glyphe(c: char) -> [&'static str; 5] {
+    match c {
+        'A' => [" ### ", "#   #", "#####", "#   #", "#   #"],
+        'C' => [" ####", "#    ", "#    ", "#    ", " ####"],
+        'D' => ["#### ", "#   #", "#   #", "#   #", "#### "],
+        'E' => ["#####", "#    ", "#### ", "#    ", "#####"],
+        'H' => ["#   #", "#   #", "#####", "#   #", "#   #"],
+        'I' => ["#####", "  #  ", "  #  ", "  #  ", "#####"],
+        'O' => [" ### ", "#   #", "#   #", "#   #", " ### "],
+        'T' => ["#####", "  #  ", "  #  ", "  #  ", "  #  "],
+        _ => ["     "; 5],
+    }
+}
+
+/// Un mot en blocs de 2 colonnes par pixel, avec une ombre décalée (vrai, faux = ombre).
+fn logo_3d(mot: &str) -> Vec<Vec<(char, bool)>> {
+    let lettres: Vec<[&str; 5]> = mot.chars().map(glyphe).collect();
+    let largeur_px = lettres.len() * 6;
+    let mut face = vec![vec![false; largeur_px]; 5];
+    for (i, lettre) in lettres.iter().enumerate() {
+        for (y, ligne) in lettre.iter().enumerate() {
+            for (x, c) in ligne.chars().enumerate() {
+                face[y][i * 6 + x] = c == '#';
+            }
+        }
+    }
+    let mut canevas = vec![vec![(' ', false); largeur_px * 2 + 2]; 6];
+    for (y, ligne) in face.iter().enumerate() {
+        for (x, &plein) in ligne.iter().enumerate() {
+            if plein {
+                canevas[y + 1][x * 2 + 2] = ('░', false);
+                canevas[y + 1][x * 2 + 3] = ('░', false);
+            }
+        }
+    }
+    for (y, ligne) in face.iter().enumerate() {
+        for (x, &plein) in ligne.iter().enumerate() {
+            if plein {
+                canevas[y][x * 2] = ('█', true);
+                canevas[y][x * 2 + 1] = ('█', true);
+            }
+        }
+    }
+    canevas
+}
+
+/// Affiche « AICHAT » puis « CODE » en 3D ; renvoie le nombre de lignes utilisées.
+fn dessine_logo_3d(out: &mut std::io::Stdout, cols: usize, y0: usize) -> Result<usize> {
+    let mut y = y0;
+    for mot in ["AICHAT", "CODE"] {
+        let canevas = logo_3d(mot);
+        let x = colonne_centre(&" ".repeat(canevas[0].len()), cols);
+        for ligne in canevas {
+            queue!(out, MoveTo(x, y as u16))?;
+            for (c, face) in ligne {
+                let couleur = if face { Color::Cyan } else { Color::DarkBlue };
+                queue!(out, SetForegroundColor(couleur), Print(c))?;
+            }
+            y += 1;
+        }
+        y += 1;
+    }
+    Ok(y - y0)
+}
+
 const TITRE: [&str; 3] = [
     "+--------------------------+",
     "|  A I C H A T - C O D E   |",
@@ -350,32 +416,38 @@ fn draw(
 ) -> Result<()> {
     let (cols, rows) = terminal::size()?;
     let (cols, rows) = (cols as usize, rows as usize);
+    let grand = cols >= 76;
     let logo: Vec<&str> = if cols >= 30 {
         TITRE.to_vec()
     } else {
         vec!["AICHAT-CODE"]
     };
+    let logo_hauteur = if grand { 13 } else { logo.len() };
     let largeur = largeur_cadre(cols);
     let interieur = largeur - 2;
     // Hauteur : logo, vide, cadre (haut, titre, vide, choix, bas), vide, dossier, aide, message.
     let visibles = lignes
         .len()
-        .min(rows.saturating_sub(logo.len() + 13).max(3))
+        .min(rows.saturating_sub(logo_hauteur + 13).max(3))
         .max(1);
-    let total = logo.len() + 1 + visibles + 5 + 1 + 3;
+    let total = logo_hauteur + 1 + visibles + 5 + 1 + 3;
     let y0 = rows.saturating_sub(total) / 2;
     let x0 = cols.saturating_sub(largeur) / 2;
 
     queue!(out, Clear(ClearType::All))?;
     let mut y = y0;
-    for ligne in &logo {
-        queue!(
-            out,
-            MoveTo(colonne_centre(ligne, cols), y as u16),
-            SetForegroundColor(Color::Cyan),
-            Print(ligne)
-        )?;
-        y += 1;
+    if grand {
+        y += dessine_logo_3d(out, cols, y)?;
+    } else {
+        for ligne in &logo {
+            queue!(
+                out,
+                MoveTo(colonne_centre(ligne, cols), y as u16),
+                SetForegroundColor(Color::Cyan),
+                Print(ligne)
+            )?;
+            y += 1;
+        }
     }
     y += 1;
 

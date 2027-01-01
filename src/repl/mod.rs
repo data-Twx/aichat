@@ -561,9 +561,21 @@ pub async fn run_repl_command(
 async fn ask(
     config: &GlobalConfig,
     abort_signal: AbortSignal,
+    input: Input,
+    with_embeddings: bool,
+    print: bool,
+) -> Result<Vec<String>> {
+    ask_avec_progres(config, abort_signal, input, with_embeddings, print, None).await
+}
+
+/// Comme `ask`, mais envoie chaque ligne d’outil dès qu’elle est produite (interface TUI).
+async fn ask_avec_progres(
+    config: &GlobalConfig,
+    abort_signal: AbortSignal,
     mut input: Input,
     with_embeddings: bool,
     print: bool,
+    progres: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> Result<Vec<String>> {
     if input.is_empty() {
         return Ok(vec![]);
@@ -596,28 +608,41 @@ async fn ask(
             return Ok(files);
         }
         for result in &tool_results {
-            files.push(ligne_outil_avec_contexte(result, tour, &cwd));
+            emettre(&mut files, &progres, ligne_outil_avec_contexte(result, tour, &cwd));
             if matches!(result.call.name.as_str(), "fs_write" | "fs_edit") {
                 if let Some(path) = result.output.get("path").and_then(|path| path.as_str()) {
-                    files.push(format!("✓ Fichier modifié : {path}"));
+                    emettre(&mut files, &progres, format!("✓ Fichier modifié : {path}"));
                 }
             }
         }
         input = input.merge_tool_results(output, tool_results);
     }
     // Pause sans perdre le travail : la session garde l’historique et les fichiers déjà écrits.
-    let dernier_outil = files.last().map(String::as_str).unwrap_or("aucun");
-    let resume = resume_hint(&input.raw(), dernier_outil);
+    let dernier_outil = files.last().cloned().unwrap_or_else(|| "aucun".into());
+    let resume = resume_hint(&input.raw(), &dernier_outil);
     if let Some(last) = config.write().last_message.as_mut() {
         // Conserver l’historique complet des appels d’outils jusqu’au 40e tour.
         last.input = input.clone();
         last.resume_hint = Some(resume.clone());
     }
-    files.push(format!(
-        "⏸ Pause après {TOURS_OUTILS_MAX} tours d’outils. Écrivez « continue » pour reprendre."
-    ));
-    files.push(resume);
+    emettre(
+        &mut files,
+        &progres,
+        format!("⏸ Pause après {TOURS_OUTILS_MAX} tours d’outils. Écrivez « continue » pour reprendre."),
+    );
+    emettre(&mut files, &progres, resume);
     Ok(files)
+}
+
+fn emettre(
+    files: &mut Vec<String>,
+    progres: &Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    ligne: String,
+) {
+    if let Some(tx) = progres {
+        let _ = tx.send(ligne.clone());
+    }
+    files.push(ligne);
 }
 
 /// Résumé minimal injecté au modèle lors d’une reprise après la pause de 40 tours.

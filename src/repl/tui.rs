@@ -140,10 +140,8 @@ async fn switch_session(config: &GlobalConfig, target: Option<&str>) -> Result<V
     Ok(seed_history(config))
 }
 
-/// Nombre maximal de commandes affichées dans le menu déroulant.
-const MENU_MAX: usize = 8;
-
 /// Commandes proposées tant que la saisie commence par un point sans espace.
+/// Toute la liste est gardée ; le menu défile pour suivre la sélection.
 fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) -> Vec<(String, String)> {
     if !input.starts_with('.') || input.contains(char::is_whitespace) {
         return vec![];
@@ -151,7 +149,6 @@ fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) ->
     completer
         .complete(input, input.len())
         .into_iter()
-        .take(MENU_MAX)
         .map(|suggestion| {
             (
                 suggestion.value.trim_end().to_string(),
@@ -246,11 +243,12 @@ fn draw(
         queue!(out, MoveTo(sidebar_width as u16, (i + 3) as u16), SetForegroundColor(accent(*color)), Print(truncate(line, chat_width)), ResetColor)?;
     }
     let menu_rows = menu.len().min(height.saturating_sub(8));
-    for (offset, (name, description)) in menu.iter().take(menu_rows).enumerate() {
+    let debut = (menu_sel + 1).saturating_sub(menu_rows);
+    for (offset, (name, description)) in menu.iter().skip(debut).take(menu_rows).enumerate() {
         let row = height - 3 - menu_rows + offset;
         let text = truncate(&format!("  {name:<14} {description}"), width);
         queue!(out, MoveTo(0, row as u16), Clear(ClearType::UntilNewLine))?;
-        if offset == menu_sel {
+        if debut + offset == menu_sel {
             queue!(out, SetAttribute(Attribute::Reverse), Print(text), SetAttribute(Attribute::Reset))?;
         } else {
             queue!(out, SetForegroundColor(accent(Color::Cyan)), Print(text), ResetColor)?;
@@ -555,19 +553,40 @@ pub async fn run_tui(
                         }
                         continue;
                     }
-                    history.push("Réponse en cours… Ctrl+C pour interrompre.".into());
+                    let marque = history.len();
+                    history.push("Génération… Ctrl+C pour interrompre.".into());
                     draw(&mut out, config, &history, &input, scroll, &[], 0)?;
                     // Garder l’écran alternatif : les sorties des outils ne
                     // doivent pas se retrouver dans l’historique du terminal.
                     terminal::disable_raw_mode()?;
                     abort_signal.reset();
                     let input_obj = Input::from_str(config, &line, None);
-                    let result = ask(config, abort_signal.clone(), input_obj, true, false).await;
+                    let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                    crate::utils::SPINNER_MUET.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let result = {
+                        let appel = super::ask_avec_progres(config, abort_signal.clone(), input_obj, true, false, Some(progres_tx));
+                        tokio::pin!(appel);
+                        loop {
+                            tokio::select! {
+                                res = &mut appel => break res,
+                                Some(ligne) = progres_rx.recv() => {
+                                    history.push(ligne);
+                                    while let Ok(suite) = progres_rx.try_recv() {
+                                        history.push(suite);
+                                    }
+                                    draw(&mut out, config, &history, &input, scroll, &[], 0)?;
+                                }
+                            }
+                        }
+                    };
+                    crate::utils::SPINNER_MUET.store(false, std::sync::atomic::Ordering::Relaxed);
                     terminal::enable_raw_mode()?;
-                    history.pop();
+                    history.remove(marque);
+                    while let Ok(suite) = progres_rx.try_recv() {
+                        history.push(suite);
+                    }
                     match result {
-                        Ok(files) => {
-                            history.extend(files);
+                        Ok(_) => {
                             if let Some(last) = config.read().last_message.clone() {
                                 let reponse = crate::utils::strip_think_tag(&last.output);
                                 let reponse = reponse.trim_start();
