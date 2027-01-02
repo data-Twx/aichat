@@ -212,7 +212,8 @@ async fn run_abortable_spinner(
             Err(_) => {}
         }
 
-        if poll_abort_signal(&abort_signal)? {
+        // Dans le TUI, c’est l’interface qui lit le clavier et signale l’interruption.
+        if !SPINNER_MUET.load(Ordering::Relaxed) && poll_abort_signal(&abort_signal)? {
             break;
         }
 

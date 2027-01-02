@@ -1,15 +1,17 @@
 use super::*;
 
+use super::dialogue::{A_REDESSINER, TUI_ACTIF};
+use super::presentation::{self, couleur, LigneStylee};
+use super::saisie::Saisie;
 use super::selection;
 use crate::utils::IS_STDOUT_TERMINAL;
-use inquire::Select;
 use unicode_width::UnicodeWidthChar;
 
 use anyhow::Result;
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode,
-        KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+        KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     },
     execute,
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
@@ -25,8 +27,10 @@ use ratatui::{
 use reedline::Completer;
 use std::io::{stdout, Stdout};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
-fn wrap_line(line: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_line(line: &str, width: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut columns = 0;
     for ch in line.chars().filter(|ch| !ch.is_control()) {
@@ -41,15 +45,23 @@ fn wrap_line(line: &str, width: usize) -> Vec<String> {
     rows
 }
 
-fn truncate(text: &str, width: usize) -> String {
+/// Coupe un texte trop long en le signalant par « … ».
+fn abreger(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    wrap_line(text, width).remove(0)
+    if largeur_texte(text) <= width {
+        return wrap_line(text, width).remove(0);
+    }
+    format!("{}…", if width > 1 { wrap_line(text, width - 1).remove(0) } else { String::new() })
+}
+
+fn largeur_texte(texte: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(texte)
 }
 
 // Une palette limitée reste lisible sur les terminaux à 16 couleurs.
-fn accent(color: Color) -> Color {
+pub(super) fn accent(color: Color) -> Color {
     if *crate::utils::NO_COLOR {
         Color::Reset
     } else {
@@ -57,45 +69,48 @@ fn accent(color: Color) -> Color {
     }
 }
 
-fn history_color(line: &str) -> Color {
-    if line.starts_with("vous>") {
-        Color::Cyan
-    } else if line.starts_with("aichat>") {
-        Color::Green
-    } else if line.starts_with("Erreur") {
-        Color::Red
-    } else if line.starts_with('✓') {
-        Color::Green
-    } else if line.starts_with("🧠") {
-        Color::Magenta
-    } else if line.starts_with('▏') {
-        Color::DarkGray
-    } else if line.starts_with('│') {
-        Color::Yellow
-    } else if line.starts_with('┌') || line.starts_with('└') {
-        Color::DarkGray
-    } else {
-        Color::Reset
+/// Couleur de l’agent actif : elle teinte l’étiquette et la saisie, pour savoir à qui on parle.
+fn couleur_agent(nom: Option<&str>) -> Color {
+    match nom {
+        Some("code") => Color::Cyan,
+        Some("plan") => Color::Magenta,
+        Some("analyst") => Color::Green,
+        Some(_) => Color::Yellow,
+        None => Color::Gray,
     }
 }
 
-fn header_line(config: &GlobalConfig) -> String {
-    let cfg = config.read();
-    let agent = cfg
-        .agent
-        .as_ref()
-        .map(|a| a.name().to_string())
-        .unwrap_or_else(|| "-".to_string());
-    let session = cfg
-        .session
-        .as_ref()
-        .map(|s| s.name().to_string())
-        .unwrap_or_else(|| "-".to_string());
-    format!(
-        "◆ aichat-code   │   {}   │   .perm {}   │   agent {agent}   │   session {session}",
-        cfg.current_model().id(),
-        cfg.perm_level()
-    )
+/// Niveau de permission en clair.
+fn permission_en_clair(niveau: &str) -> (&'static str, Color) {
+    match niveau {
+        "r--" => ("lecture seule", Color::Green),
+        "rw-" => ("lecture et écriture", Color::Yellow),
+        _ => ("écriture et commandes", Color::Yellow),
+    }
+}
+
+/// Vrai si la liste `use_tools` ne contient que des outils intégrés de lecture.
+fn outils_en_lecture(outils: &str) -> bool {
+    outils.split(',').map(str::trim).all(|outil| matches!(outil, "" | "fs_read" | "fs_list" | "todo"))
+}
+
+/// Dossier courant, avec `~` pour le dossier personnel.
+fn dossier_court() -> String {
+    let dossier = std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default();
+    match std::env::var("HOME") {
+        Ok(maison) if !maison.is_empty() => match dossier.strip_prefix(&maison) {
+            Some(reste) if reste.is_empty() || reste.starts_with('/') => format!("~{reste}"),
+            _ => dossier,
+        },
+        _ => dossier,
+    }
+}
+
+/// Branche Git du dossier courant, lue dans `.git/HEAD` (appelé à chaque image : pas de processus).
+fn branche_git() -> Option<String> {
+    let dossier = std::env::current_dir().ok()?;
+    let tete = dossier.ancestors().find_map(|d| std::fs::read_to_string(d.join(".git/HEAD")).ok())?;
+    tete.trim().strip_prefix("ref: refs/heads/").map(str::to_owned)
 }
 
 fn tui_session_names(config: &GlobalConfig) -> Vec<String> {
@@ -109,11 +124,39 @@ fn tui_session_names(config: &GlobalConfig) -> Vec<String> {
     names
 }
 
+/// Demande de l’utilisateur dans l’historique : une ligne préfixée par ligne tapée.
+fn lignes_vous(texte: &str) -> Vec<String> {
+    texte.lines().map(|ligne| format!("vous> {ligne}")).collect()
+}
+
+/// Repères affichés au début d’une conversation vide.
+fn conseils() -> Vec<String> {
+    [
+        "",
+        "- `Tab` change d’agent : build, plan, analyst",
+        "- `.` ouvre la liste des commandes",
+        "- `!commande` lance une commande shell sans passer par le modèle",
+        "- `↑` rappelle la demande précédente, `Alt+Entrée` va à la ligne",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 fn seed_history(config: &GlobalConfig) -> Vec<String> {
     let cfg = config.read();
     if let Some(session) = &cfg.session {
+        let echanges = session.chat_history();
+        if echanges.is_empty() {
+            let mut lines = vec![String::new(), format!("Session « {} » prête.", session.name())];
+            lines.extend(conseils());
+            return lines;
+        }
         let mut lines = vec![format!("Session « {} » reprise.", session.name())];
-        for (who, text) in session.chat_history() {
+        for (who, text) in echanges {
+            if who == "vous" {
+                lines.extend(lignes_vous(&text));
+                continue;
+            }
             let mut parts = text.lines();
             if let Some(first) = parts.next() {
                 lines.push(format!("{who}> {first}"));
@@ -124,9 +167,9 @@ fn seed_history(config: &GlobalConfig) -> Vec<String> {
     }
     drop(cfg);
     let mut lines = vec![
-        format!("Bienvenue dans {} — TUI d’agents de développement (inspiré d’OpenCode).", crate::utils::APP_NAME),
-        "Tapez votre demande puis Entrée. Échap pour quitter, Ctrl+T nouvelle session, Alt+1..9 onglets.".to_string(),
+        format!("Bienvenue dans {} — agents de développement en français.", crate::utils::APP_NAME),
     ];
+    lines.extend(conseils());
     if let Some(last) = config.read().last_message.clone() {
         let reponse = crate::utils::strip_think_tag(&last.output);
         let reponse = reponse.trim_start();
@@ -218,38 +261,6 @@ fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) ->
         .collect()
 }
 
-/// Style de premier plan accentué (respecte NO_COLOR).
-fn style_couleur(couleur: Color) -> Style {
-    Style::default().fg(accent(couleur))
-}
-
-/// Fenêtre encadrée façon OpenCode : bordure arrondie et titre dans la bordure haute.
-fn bloc(titre: &str, couleur: Color) -> Block<'static> {
-    let style = style_couleur(couleur);
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(style)
-        .title(Line::from(Span::styled(format!("─ {titre} "), style)))
-}
-
-/// Zone intérieure d’un cadre (sans les bordures).
-fn interieur(zone: Rect) -> Rect {
-    Rect {
-        x: zone.x + 1,
-        y: zone.y + 1,
-        width: zone.width.saturating_sub(2),
-        height: zone.height.saturating_sub(2),
-    }
-}
-
-/// Espace de remplissage jusqu’à la largeur, pour effacer le reste de la ligne.
-fn remplir_ligne(texte: &str, largeur: usize) -> String {
-    let texte = truncate(texte, largeur);
-    let manque = largeur.saturating_sub(unicode_width::UnicodeWidthStr::width(texte.as_str()));
-    format!("{texte}{}", " ".repeat(manque))
-}
-
 /// Pour l’accueil (rendu crossterm dédié) : entrer sur l’écran alternatif.
 pub(super) fn enter_screen(out: &mut Stdout) -> Result<()> {
     terminal::enable_raw_mode()?;
@@ -285,6 +296,55 @@ pub(super) fn leave_screen(out: &mut Stdout) -> Result<()> {
 /// Terminal du TUI, construit sur ratatui (backend crossterm).
 struct Tui {
     terminal: Terminal<CrosstermBackend<Stdout>>,
+    defilement: Defilement,
+    panneau: bool,
+}
+
+/// Défilement de la conversation, compté en lignes depuis le bas (0 = dernière ligne visible).
+#[derive(Default)]
+struct Defilement {
+    lignes: usize,
+    /// (largeur, nombre de lignes) du dessin précédent : la vue reste fixe quand du texte arrive.
+    precedent: (usize, usize),
+    /// Montrer l’historique à partir de cet élément au prochain dessin (longue sortie de commande).
+    depuis: Option<usize>,
+}
+
+impl Defilement {
+    fn monter(&mut self, lignes: usize) {
+        self.lignes = self.lignes.saturating_add(lignes);
+    }
+
+    fn descendre(&mut self, lignes: usize) {
+        self.lignes = self.lignes.saturating_sub(lignes);
+    }
+
+    fn bas(&mut self) {
+        self.lignes = 0;
+        self.depuis = None;
+    }
+
+    /// Ajuste la position au contenu et renvoie les bornes `[début, fin[` des lignes visibles.
+    fn cadrer(&mut self, largeur: usize, total: usize, hauteur: usize) -> (usize, usize) {
+        if self.lignes > 0 && self.precedent.0 == largeur {
+            self.lignes = self.lignes.saturating_add(total.saturating_sub(self.precedent.1));
+        }
+        self.precedent = (largeur, total);
+        self.lignes = self.lignes.min(total.saturating_sub(hauteur));
+        let fin = total - self.lignes;
+        (fin.saturating_sub(hauteur), fin)
+    }
+}
+
+/// Ce que le TUI affiche à un instant donné.
+#[derive(Clone, Copy, Default)]
+struct Vue<'a> {
+    menu: &'a [(String, String)],
+    menu_sel: usize,
+    /// Activité en cours, affichée au-dessus de la saisie.
+    occupe: Option<&'a str>,
+    /// Message passager (copie, rappel…), effacé à la touche suivante.
+    avis: Option<&'a str>,
 }
 
 impl Tui {
@@ -306,11 +366,17 @@ impl Tui {
         }
         let mut terminal = Terminal::new(CrosstermBackend::new(out))?;
         terminal.clear()?;
-        Ok(Self { terminal })
+        TUI_ACTIF.store(true, Ordering::Relaxed);
+        Ok(Self {
+            terminal,
+            defilement: Defilement::default(),
+            panneau: true,
+        })
     }
 
     /// Rend la main au terminal (invite externe, sortie) ; l’écran alternatif est conservé.
     fn pause(&mut self) -> Result<()> {
+        TUI_ACTIF.store(false, Ordering::Relaxed);
         execute!(
             self.terminal.backend_mut(),
             DisableBracketedPaste,
@@ -342,10 +408,12 @@ impl Tui {
             EnableBracketedPaste
         )?;
         self.terminal.clear()?;
+        TUI_ACTIF.store(true, Ordering::Relaxed);
         Ok(())
     }
 
     fn leave(&mut self) -> Result<()> {
+        TUI_ACTIF.store(false, Ordering::Relaxed);
         let screen = execute!(
             self.terminal.backend_mut(),
             DisableBracketedPaste,
@@ -360,20 +428,22 @@ impl Tui {
         Ok(())
     }
 
-    fn draw(
-        &mut self,
-        config: &GlobalConfig,
-        history: &[String],
-        input: &str,
-        scroll: &mut usize,
-        menu: &[(String, String)],
-        menu_sel: usize,
-    ) -> Result<()> {
-        self.terminal.draw(|frame| {
-            render(frame, config, history, input, scroll, menu, menu_sel);
-        })?;
+    fn draw(&mut self, config: &GlobalConfig, history: &[String], saisie: &Saisie, vue: Vue) -> Result<()> {
+        if A_REDESSINER.swap(false, Ordering::Relaxed) {
+            self.terminal.clear()?;
+        }
+        let (defilement, panneau) = (&mut self.defilement, self.panneau);
+        self.terminal.draw(|frame| render(frame, config, history, saisie, defilement, panneau, vue))?;
         Ok(())
     }
+}
+
+/// Nombre maximal de lignes visibles dans la saisie et dans le menu des commandes.
+const SAISIE_MAX: usize = 8;
+const MENU_MAX: usize = 10;
+
+fn ligne(morceaux: LigneStylee) -> Line<'static> {
+    Line::from(morceaux.into_iter().map(|(texte, style)| Span::styled(texte, style)).collect::<Vec<_>>())
 }
 
 /// Dessine toute l’interface dans le tampon ratatui (diff minimal, pas de clignotement).
@@ -381,258 +451,225 @@ fn render(
     frame: &mut Frame,
     config: &GlobalConfig,
     history: &[String],
-    input: &str,
-    scroll: &mut usize,
-    menu: &[(String, String)],
-    menu_sel: usize,
+    saisie: &Saisie,
+    defilement: &mut Defilement,
+    panneau: bool,
+    vue: Vue,
 ) {
     let zone = frame.area();
     let width = zone.width as usize;
     let height = zone.height as usize;
-    if height < 10 || width < 10 {
-        frame.render_widget(Paragraph::new("> Terminal trop petit pour le TUI"), zone);
+    if height < 10 || width < 20 {
+        frame.render_widget(Paragraph::new("Terminal trop petit"), zone);
         return;
     }
-    let menu_rows = menu.len().min(height.saturating_sub(10));
-    let chunks = Layout::vertical([
-        Constraint::Length(1), // en-tête
-        Constraint::Length(1), // onglets
-        Constraint::Min(4),    // corps
+    let agent = config.read().agent.as_ref().map(|agent| agent.name().to_string());
+    let teinte = couleur_agent(agent.as_deref());
+    let (lignes_saisie, (curseur_x, curseur_y)) = saisie.lignes(width - 6);
+    let saisie_rows = lignes_saisie.len().min(SAISIE_MAX).min(height - 8);
+    let menu_rows = vue.menu.len().min(MENU_MAX).min(height.saturating_sub(saisie_rows + 7));
+    let [header_area, _, body_area, statut_area, menu_area, saisie_area, footer_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(1),
         Constraint::Length(menu_rows as u16),
-        Constraint::Length(4), // saisie
-        Constraint::Length(1), // pied de page
+        Constraint::Length(saisie_rows as u16 + 2),
+        Constraint::Length(1),
     ])
-    .split(zone);
-    let (header_area, tabs_area, body_area, menu_area, saisie_area, footer_area) =
-        (chunks[0], chunks[1], chunks[2], chunks[3], chunks[4], chunks[5]);
+    .areas(zone);
 
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            truncate(&header_line(config), width),
-            style_couleur(Color::Cyan),
-        ))),
-        header_area,
-    );
-    let (tabs, saved_sessions) = {
-        let cfg = config.read();
-        let saved = tui_session_names(config);
-        let active = cfg.session.as_ref().map(|session| session.name().to_string());
-        let mut tabs = format!("  {} 0 · Sans session ", if active.is_none() { "●" } else { "○" });
-        for (index, name) in saved.iter().take(9).enumerate() {
-            tabs.push_str(&format!(
-                "  {} {} · {} ",
-                if active.as_deref() == Some(name.as_str()) { "●" } else { "○" },
-                index + 1,
-                name
-            ));
-        }
-        (tabs, saved)
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            truncate(&tabs, width),
-            style_couleur(Color::Green),
-        ))),
-        tabs_area,
-    );
+    frame.render_widget(Paragraph::new(ligne(ligne_entete(config, agent.as_deref(), width))), header_area);
 
-    let sidebar_width = if width >= 70 { (width / 3).min(32) } else { 0 };
-    let panel_width = if width >= 110 { width * 3 / 10 } else { 0 };
-    let chat_width = width - sidebar_width - panel_width;
-    let colonnes = Layout::horizontal([
-        Constraint::Length(sidebar_width as u16),
-        Constraint::Length(chat_width as u16),
-        Constraint::Length(panel_width as u16),
+    let panneau_width = if panneau && width >= 100 { (width * 3 / 10).min(44) } else { 0 };
+    let [chat_area, panneau_area] = Layout::horizontal([
+        Constraint::Min(1),
+        Constraint::Length(panneau_width as u16),
     ])
-    .split(body_area);
-    let contenu_rows = (body_area.height as usize).saturating_sub(2);
+    .areas(body_area);
 
-    if sidebar_width > 0 {
-        let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
-        sidebar.extend(
-            wrap_line(
-                &std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
-                sidebar_width.saturating_sub(6),
-            )
-            .into_iter()
-            .map(|line| format!("  {line}")),
-        );
-        sidebar.push(String::new());
-        sidebar.push("  RAG INSTALLÉS".to_string());
-        let rags = Config::list_rags();
-        let active_rag = config.read().rag.as_ref().map(|rag| rag.name().to_string());
-        if rags.is_empty() {
-            sidebar.push("  Aucun RAG".to_string());
-        } else {
-            for rag in &rags {
-                let marker = if active_rag.as_deref() == Some(rag.as_str()) { "● " } else { "  " };
-                sidebar.push(format!("{marker}{rag}"));
-            }
-        }
-        sidebar.push(String::new());
-        sidebar.push("  SESSIONS · Alt+numéro".to_string());
-        if saved_sessions.is_empty() {
-            sidebar.push("  Aucune session".to_string());
-        } else {
-            let active_session = config.read().session.as_ref().map(|session| session.name().to_string());
-            for (index, name) in saved_sessions.iter().enumerate() {
-                let marker = if active_session.as_deref() == Some(name.as_str()) { "●" } else { " " };
-                sidebar.push(format!("{} {}. {}", marker, index + 1, name));
-            }
-        }
-        frame.render_widget(bloc("Projet", Color::DarkGray), colonnes[0]);
-        let zone = interieur(colonnes[0]);
-        let lignes: Vec<Line> = sidebar
-            .iter()
-            .take(contenu_rows)
-            .map(|line| {
-                let section = line.starts_with("  DOSSIER") || line.starts_with("  RAG ") || line.starts_with("  SESSIONS");
-                let color = if section {
-                    Color::Cyan
-                } else if line.contains('●') {
-                    Color::Green
-                } else {
-                    Color::Reset
-                };
-                Line::from(Span::styled(truncate(line, zone.width as usize), style_couleur(color)))
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(lignes), zone);
+    // Conversation : la position reste fixe quand du texte arrive plus bas.
+    let chat_width = chat_area.width as usize;
+    let chat_rows = chat_area.height as usize;
+    let rendu = presentation::rendre(history, chat_width);
+    if let Some(depuis) = defilement.depuis.take() {
+        let suite = presentation::rendre(&history[depuis.min(history.len())..], chat_width).len();
+        defilement.lignes = suite.saturating_sub(chat_rows);
+        defilement.precedent = (0, 0);
+    }
+    let (debut, fin) = defilement.cadrer(chat_width, rendu.len(), chat_rows);
+    selection::enregistrer_vue(chat_area, debut, rendu.iter().map(presentation::texte_brut).collect());
+    let visibles: Vec<Line> =
+        rendu[debut..fin].iter().enumerate().map(|(i, l)| selection::rendre_ligne(debut + i, l)).collect();
+    frame.render_widget(Paragraph::new(visibles), chat_area);
+
+    if panneau_width > 0 {
+        let bord = Block::default().borders(Borders::LEFT).border_style(couleur(Color::DarkGray));
+        let interieur = bord.inner(panneau_area);
+        frame.render_widget(bord, panneau_area);
+        let lignes: Vec<Line> =
+            lignes_panneau(config, history, interieur.width as usize).into_iter().map(ligne).collect();
+        frame.render_widget(Paragraph::new(lignes), interieur);
     }
 
-    // Chat : défilement borné à la longueur réelle.
-    let inner_w = chat_width.saturating_sub(2);
-    let mut wrapped: Vec<(String, Color)> = vec![];
-    for line in history {
-        let color = history_color(line);
-        wrapped.extend(
-            wrap_line(line, inner_w.saturating_sub(2).max(1))
-                .into_iter()
-                .map(|part| (format!(" {part}"), color)),
-        );
-    }
-    let max_scroll = wrapped.len().saturating_sub(contenu_rows);
-    *scroll = (*scroll).min(max_scroll);
-    let end = wrapped.len() - *scroll;
-    let start = end.saturating_sub(contenu_rows);
-    let titre_chat = if *scroll > 0 {
-        format!("Conversation · {} plus bas", scroll)
+    let (statut, style) = if let Some(avis) = vue.avis {
+        (avis.to_string(), couleur(Color::Yellow))
+    } else if let Some(occupe) = vue.occupe {
+        (occupe.to_string(), couleur(teinte))
+    } else if defilement.lignes > 0 {
+        (format!("↓ {} lignes plus bas · Fin pour y revenir", defilement.lignes), couleur(Color::Yellow))
     } else {
-        "Conversation".to_string()
+        (String::new(), Style::default())
     };
-    let mut b = bloc(&titre_chat, Color::DarkGray);
-    if *scroll > 0 {
-        let indice = format!(" ↑ {} lignes au-dessus · Fin : bas ", start);
-        b = b.title_bottom(Line::from(Span::styled(indice, style_couleur(Color::Yellow))));
-    }
-    frame.render_widget(b, colonnes[1]);
-    let zone_chat = interieur(colonnes[1]);
-    let lignes_affichees: Vec<String> = wrapped.iter().map(|(line, _)| truncate(line, inner_w)).collect();
-    selection::enregistrer_vue(zone_chat, start, lignes_affichees);
-    let lignes_chat: Vec<Line> = wrapped[start..end]
-        .iter()
-        .enumerate()
-        .map(|(i, (line, color))| {
-            selection::rendre_ligne(start + i, &truncate(line, inner_w), style_couleur(*color))
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lignes_chat), zone_chat);
-
-    if panel_width > 0 {
-        frame.render_widget(bloc("Activité", Color::DarkGray), colonnes[2]);
-        let zone = interieur(colonnes[2]);
-        let lignes: Vec<Line> = lignes_activite(history)
-            .iter()
-            .take(contenu_rows)
-            .map(|(line, color)| {
-                Line::from(Span::styled(
-                    truncate(&format!(" {line}"), zone.width as usize),
-                    style_couleur(*color),
-                ))
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(lignes), zone);
-    }
+    frame.render_widget(Paragraph::new(Span::styled(abreger(&format!(" {statut}"), width), style)), statut_area);
 
     if menu_rows > 0 {
-        let debut = (menu_sel + 1).saturating_sub(menu_rows);
-        let lignes: Vec<Line> = menu
+        let premier = (vue.menu_sel + 1).saturating_sub(menu_rows);
+        let colonne = vue.menu.iter().map(|(nom, _)| largeur_texte(nom)).max().unwrap_or(0).min(width / 2);
+        let lignes: Vec<Line> = vue
+            .menu
             .iter()
-            .skip(debut)
-            .take(menu_rows)
             .enumerate()
-            .map(|(offset, (name, description))| {
-                let text = remplir_ligne(&format!("  {name:<14} {description}"), width);
-                let style = if debut + offset == menu_sel {
-                    Style::default().add_modifier(Modifier::REVERSED)
-                } else {
-                    style_couleur(Color::Cyan)
-                };
-                Line::from(Span::styled(text, style))
+            .skip(premier)
+            .take(menu_rows)
+            .map(|(i, (nom, description))| {
+                let choisi = i == vue.menu_sel;
+                let marque = if choisi { " › " } else { "   " };
+                let nom = format!("{marque}{nom:<colonne$}  ");
+                let place = width.saturating_sub(largeur_texte(&nom));
+                let gras = Style::default().add_modifier(Modifier::BOLD);
+                let (style_nom, style_description) =
+                    if choisi { (couleur(teinte).patch(gras), gras) } else { (couleur(teinte), couleur(Color::DarkGray)) };
+                ligne(vec![(nom, style_nom), (abreger(description, place), style_description)])
             })
             .collect();
         frame.render_widget(Paragraph::new(lignes), menu_area);
     }
 
-    // Saisie sur deux lignes : la première pour écrire, la seconde pour modèle et débit.
-    let saisie_x = saisie_area.x as usize;
-    let saisie_w = saisie_area.width as usize;
-    frame.render_widget(bloc("Saisie", Color::Green), saisie_area);
-    let inner = saisie_w.saturating_sub(4).max(1);
-    let (texte, couleur) = if input.is_empty() {
-        ("› Tapez ou dictez (Hex) · Entrée envoie".to_string(), Color::DarkGray)
+    // Saisie : elle grandit avec le texte ; sa couleur est celle de l’agent.
+    let cadre = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(couleur(if vue.occupe.is_some() { Color::DarkGray } else { teinte }));
+    frame.render_widget(cadre, saisie_area);
+    let premiere = (curseur_y + 1).saturating_sub(saisie_rows);
+    let texte: Vec<Line> = if saisie.est_vide() {
+        let invite = if vue.occupe.is_some() { "Préparez la demande suivante…" } else { "Votre demande…" };
+        vec![ligne(vec![("› ".into(), couleur(teinte)), (invite.into(), couleur(Color::DarkGray))])]
     } else {
-        (format!("› {input}"), Color::Green)
+        lignes_saisie
+            .into_iter()
+            .enumerate()
+            .skip(premiere)
+            .take(saisie_rows)
+            .map(|(i, texte)| {
+                let marque = if i == 0 { "› " } else { "  " };
+                ligne(vec![(marque.into(), couleur(teinte)), (texte, Style::default())])
+            })
+            .collect()
     };
-    let visible = wrap_line(&texte, inner).pop().unwrap_or_default();
-    let cursor_x = (saisie_x + 2 + unicode_width::UnicodeWidthStr::width(visible.as_str()))
-        .min(saisie_x + saisie_w - 2) as u16;
     let zone_texte = Rect {
-        x: (saisie_x + 2) as u16,
+        x: saisie_area.x + 2,
         y: saisie_area.y + 1,
-        width: inner as u16,
-        height: 1,
+        width: saisie_area.width - 4,
+        height: saisie_rows as u16,
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(visible, style_couleur(couleur)))),
-        zone_texte,
-    );
-    let debit = match crate::client::DEBIT_DERNIER.lock().ok().and_then(|d| *d) {
-        Some(v) => format!("{v:.1} tok/s (estimé)"),
-        None => "— tok/s".to_string(),
-    };
-    let tour = super::TOUR_EN_COURS.load(std::sync::atomic::Ordering::Relaxed);
-    let debit = if tour > 0 {
-        format!("{debit}  ·  tour {tour}/40")
-    } else {
-        debit
-    };
-    let modele = config.read().current_model().id();
-    let zone_infos = Rect {
-        x: (saisie_x + 2) as u16,
-        y: saisie_area.y + 2,
-        width: inner as u16,
-        height: 1,
-    };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            truncate(&format!("{modele}  ·  {debit}"), inner),
-            style_couleur(Color::DarkGray),
-        ))),
-        zone_infos,
-    );
-    frame.set_cursor_position((cursor_x, saisie_area.y + 1));
+    frame.render_widget(Paragraph::new(texte), zone_texte);
+    frame.set_cursor_position((
+        zone_texte.x + 2 + curseur_x as u16,
+        zone_texte.y + (curseur_y - premiere) as u16,
+    ));
 
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            truncate(
-                "  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter",
-                width,
-            ),
-            style_couleur(Color::DarkGray),
-        ))),
+        Paragraph::new(ligne(ligne_pied(config, vue, !saisie.est_vide(), width))),
         footer_area,
     );
+}
+
+/// En-tête : agent, modèle, dossier et branche à gauche ; permission à droite si la place le permet.
+fn ligne_entete(config: &GlobalConfig, agent: Option<&str>, width: usize) -> LigneStylee {
+    let cfg = config.read();
+    let nom = agent.map(nom_affiche_agent).unwrap_or("sans agent");
+    let etiquette = format!(" {} ", nom.to_uppercase());
+    let modele = format!(" {}", cfg.current_model().id());
+    let niveau = cfg.perm_level().to_string();
+    let outils = cfg.agent.as_ref().and_then(|agent| agent.use_tools());
+    drop(cfg);
+    // Un agent sans outil d’écriture reste en lecture seule, quel que soit le niveau `.perm`.
+    let niveau = if outils.as_deref().is_some_and(outils_en_lecture) { "r--".to_string() } else { niveau };
+    let (clair, teinte_perm) = permission_en_clair(&niveau);
+    let mut droite = format!("{clair} ({niveau}) ");
+    if width < 90 {
+        droite = format!("{niveau} ");
+    }
+    let mut lieu = format!("  {}", dossier_court());
+    if let Some(branche) = branche_git() {
+        lieu.push_str(&format!(" ({branche})"));
+    }
+    let style_agent = couleur(couleur_agent(agent)).add_modifier(Modifier::REVERSED | Modifier::BOLD);
+    let etiquette = abreger(&etiquette, width);
+    let mut place = width.saturating_sub(largeur_texte(&etiquette) + largeur_texte(&droite) + 1);
+    let modele = abreger(&modele, place);
+    place -= largeur_texte(&modele);
+    let lieu = abreger(&lieu, place);
+    place -= largeur_texte(&lieu);
+    vec![
+        (etiquette, style_agent),
+        (modele, Style::default().add_modifier(Modifier::BOLD)),
+        (lieu, couleur(Color::DarkGray)),
+        (" ".repeat(place + 1), Style::default()),
+        (droite, couleur(teinte_perm)),
+    ]
+}
+
+/// Pied : raccourcis utiles dans l’état présent à gauche, contexte et débit à droite.
+fn ligne_pied(config: &GlobalConfig, vue: Vue, saisie_remplie: bool, width: usize) -> LigneStylee {
+    let position = format!("↑↓ choisir ({}/{})", vue.menu_sel + 1, vue.menu.len());
+    let raccourcis: &[&str] = if vue.occupe.is_some() {
+        &["Échap interrompre", "PgUp/PgDn défiler"]
+    } else if !vue.menu.is_empty() {
+        &[&position, "Entrée lancer", "Tab compléter", "Échap fermer"]
+    } else if saisie_remplie {
+        &["Entrée envoyer", "Alt+Entrée ligne", "Échap effacer"]
+    } else {
+        &["Tab agent", "Ctrl+P commandes", "Ctrl+T session", "Ctrl+B panneau", "Échap×2 quitter"]
+    };
+    let mut mesures = vec![];
+    if let Some(session) = config.read().session.as_ref() {
+        let (tokens, pourcent) = session.tokens_usage();
+        if pourcent > 0.0 {
+            mesures.push(format!("contexte {} %", pourcent.ceil()));
+        } else if tokens > 0 {
+            mesures.push(format!("{tokens} tokens"));
+        }
+    }
+    if let Some(debit) = crate::client::DEBIT_DERNIER.lock().ok().and_then(|d| *d) {
+        mesures.push(format!("≈ {debit:.0} tok/s"));
+    }
+    let droite = mesures.join(" · ");
+    let place = width.saturating_sub(largeur_texte(&droite) + 2);
+    let mut gauche = String::from(" ");
+    for raccourci in raccourcis {
+        let ajout = if gauche.len() > 1 { format!("  ·  {raccourci}") } else { raccourci.to_string() };
+        if largeur_texte(&gauche) + largeur_texte(&ajout) > place {
+            break;
+        }
+        gauche.push_str(&ajout);
+    }
+    let vide = place.saturating_sub(largeur_texte(&gauche)) + 1;
+    vec![(format!("{gauche}{}{droite}", " ".repeat(vide)), couleur(Color::DarkGray))]
+}
+
+/// Ligne d’activité pendant une génération.
+fn texte_activite(duree: Duration, interruption: bool) -> String {
+    const IMAGES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    let image = IMAGES[(duree.as_millis() / 80) as usize % IMAGES.len()];
+    if interruption {
+        return format!("{image} Interruption…");
+    }
+    let tour = super::TOUR_EN_COURS.load(Ordering::Relaxed);
+    let tour = if tour > 1 { format!(" · tour {tour}/{}", super::TOURS_OUTILS_MAX) } else { String::new() };
+    format!("{image} Réflexion{tour} · {} s", duree.as_secs())
 }
 
 /// Nombre de lignes d’une page pour PgUp/PgDn, selon la hauteur du terminal.
@@ -641,30 +678,164 @@ fn page_defilement() -> usize {
     (hauteur as usize).saturating_sub(8).max(3)
 }
 
-/// Contenu du panneau d’activité, relu depuis l’historique : tour, outils récents, fichiers modifiés.
-fn lignes_activite(history: &[String]) -> Vec<(String, Color)> {
-    let mut lignes = vec![("ACTIVITÉ".to_string(), Color::Cyan)];
-    if let Some(tour) = history.iter().rev().find(|line| line.starts_with("⏳")) {
-        lignes.push((tour.trim_start_matches("⏳ ").to_string(), Color::Yellow));
-    }
-    lignes.push((String::new(), Color::Reset));
-    lignes.push(("Outils récents".to_string(), Color::Cyan));
-    let outils: Vec<&String> = history.iter().filter(|line| line.contains(" ⚙ ")).collect();
-    for line in outils.iter().rev().take(8).rev() {
-        let texte = line.split_once("] ").map(|(_, reste)| reste).unwrap_or(line);
-        let couleur = if texte.contains('✗') { Color::Red } else { Color::Reset };
-        lignes.push((texte.to_string(), couleur));
-    }
-    lignes.push((String::new(), Color::Reset));
-    lignes.push(("Fichiers modifiés".to_string(), Color::Cyan));
-    let fichiers: Vec<&String> = history.iter().filter(|line| line.starts_with("✓ Fichier")).collect();
-    for line in fichiers.iter().rev().take(5).rev() {
-        lignes.push((line.to_string(), Color::Green));
-    }
+/// Panneau de droite : tâches, fichiers modifiés, outils récents, sessions. Une section vide est omise.
+fn lignes_panneau(config: &GlobalConfig, history: &[String], largeur: usize) -> Vec<LigneStylee> {
+    let mut lignes: Vec<LigneStylee> = vec![];
+    let normal = Style::default();
+    let mut section = |titre: String, contenu: Vec<(String, Style)>| {
+        if contenu.is_empty() {
+            return;
+        }
+        if !lignes.is_empty() {
+            lignes.push(vec![]);
+        }
+        let style = couleur(Color::Cyan).add_modifier(Modifier::BOLD);
+        lignes.push(vec![(abreger(&format!(" {titre}"), largeur), style)]);
+        lignes.extend(
+            contenu.into_iter().map(|(texte, style)| vec![(abreger(&format!(" {texte}"), largeur), style)]),
+        );
+    };
+
+    let (fait, total) = crate::todo::avancement();
+    let taches = crate::todo::taches()
+        .into_iter()
+        .map(|tache| match tache.etat {
+            crate::todo::Etat::Fait => (format!("✓ {}", tache.texte), couleur(Color::DarkGray)),
+            crate::todo::Etat::EnCours => (format!("▸ {}", tache.texte), couleur(Color::Yellow)),
+            crate::todo::Etat::AFaire => (format!("· {}", tache.texte), normal),
+        })
+        .collect();
+    section(format!("Tâches {fait}/{total}"), taches);
+    section(
+        "Fichiers modifiés".into(),
+        fichiers_modifies(history).into_iter().map(|f| (f, couleur(Color::Green))).collect(),
+    );
+    section("Outils récents".into(), outils_recents(history));
+
+    let cfg = config.read();
+    let rag_actif = cfg.rag.as_ref().map(|rag| rag.name().to_string());
+    let session_active = cfg.session.as_ref().map(|session| session.name().to_string());
+    drop(cfg);
+    let marquer = |actif: bool, texte: String| {
+        if actif {
+            (format!("● {texte}"), couleur(Color::Green))
+        } else {
+            (format!("  {texte}"), normal)
+        }
+    };
+    let rags = Config::list_rags();
+    section("RAG".into(), rags.into_iter().map(|r| marquer(rag_actif.as_ref() == Some(&r), r)).collect());
+    let sessions = tui_session_names(config);
+    section(
+        "Sessions (Alt+numéro)".into(),
+        sessions
+            .into_iter()
+            .take(9)
+            .enumerate()
+            .map(|(i, nom)| marquer(session_active.as_ref() == Some(&nom), format!("{} {nom}", i + 1)))
+            .collect(),
+    );
     lignes
 }
 
-async fn switch_by_digit(config: &GlobalConfig, digit: char, history: &mut Vec<String>, scroll: &mut usize) {
+/// Derniers fichiers écrits par l’agent, chacun une seule fois avec son dernier bilan.
+fn fichiers_modifies(history: &[String]) -> Vec<String> {
+    let mut fichiers: Vec<&str> = vec![];
+    for fichier in history.iter().filter_map(|l| l.strip_prefix("✓ Fichier modifié : ")) {
+        let chemin = |texte: &str| texte.rsplit_once(" (").map_or(texte, |(chemin, _)| chemin).to_string();
+        fichiers.retain(|autre| chemin(autre) != chemin(fichier));
+        fichiers.push(fichier);
+    }
+    let debut = fichiers.len().saturating_sub(8);
+    fichiers[debut..].iter().map(|f| f.to_string()).collect()
+}
+
+fn outils_recents(history: &[String]) -> Vec<(String, Style)> {
+    let outils: Vec<&str> = history
+        .iter()
+        .filter(|l| l.starts_with('['))
+        .filter_map(|l| l.split_once("] ⚙ ").map(|(_, appel)| appel))
+        .collect();
+    let debut = outils.len().saturating_sub(6);
+    outils[debut..]
+        .iter()
+        .map(|appel| {
+            let echec = appel.contains(" — ✗ ") || (appel.contains(" → code ") && !appel.ends_with(" → code 0"));
+            if echec {
+                (format!("✗ {appel}"), couleur(Color::Red))
+            } else {
+                (appel.to_string(), couleur(Color::DarkGray))
+            }
+        })
+        .collect()
+}
+
+/// Molette et sélection de texte ; renvoie un message à afficher, s’il y en a un.
+fn traiter_souris(souris: MouseEvent, defilement: &mut Defilement) -> Option<String> {
+    match souris.kind {
+        MouseEventKind::ScrollUp => defilement.monter(3),
+        MouseEventKind::ScrollDown => defilement.descendre(3),
+        MouseEventKind::Down(MouseButton::Left) => selection::debut(souris.column, souris.row),
+        MouseEventKind::Drag(MouseButton::Left) => selection::glisser(souris.column, souris.row),
+        MouseEventKind::Up(MouseButton::Left) => {
+            let texte = selection::terminer()?;
+            return Some(match crate::utils::set_text(&texte) {
+                Ok(()) => format!("✓ {} caractères copiés", texte.chars().count()),
+                Err(err) => format!("Copie impossible : {err:#}"),
+            });
+        }
+        _ => {}
+    }
+    None
+}
+
+/// Touches de défilement, communes à l’attente et à la génération.
+fn touche_defilement(touche: &event::KeyEvent, saisie_vide: bool, defilement: &mut Defilement) -> bool {
+    match touche.code {
+        KeyCode::PageUp => defilement.monter(page_defilement()),
+        KeyCode::PageDown => defilement.descendre(page_defilement()),
+        KeyCode::Up if touche.modifiers.contains(KeyModifiers::SHIFT) => defilement.monter(1),
+        KeyCode::Down if touche.modifiers.contains(KeyModifiers::SHIFT) => defilement.descendre(1),
+        KeyCode::Home if saisie_vide => defilement.monter(usize::MAX / 2),
+        KeyCode::End if saisie_vide || defilement.lignes > 0 => defilement.bas(),
+        _ => return false,
+    }
+    true
+}
+
+/// Clavier et souris pendant une génération : interrompre, défiler, préparer la demande suivante.
+fn lire_pendant_generation(
+    saisie: &mut Saisie,
+    defilement: &mut Defilement,
+    avis: &mut Option<String>,
+    abort_signal: &AbortSignal,
+) -> Result<()> {
+    while event::poll(Duration::ZERO)? {
+        match event::read()? {
+            Event::Mouse(souris) => {
+                if let Some(message) = traiter_souris(souris, defilement) {
+                    *avis = Some(message);
+                }
+            }
+            Event::Paste(texte) => saisie.inserer(&texte),
+            Event::Key(touche) if touche.kind != KeyEventKind::Release => {
+                *avis = None;
+                let ctrl_c = touche.code == KeyCode::Char('c') && touche.modifiers.contains(KeyModifiers::CONTROL);
+                if touche.code == KeyCode::Esc || ctrl_c {
+                    abort_signal.set_ctrlc();
+                } else if touche.code == KeyCode::Enter && touche.modifiers.is_empty() {
+                    *avis = Some("Réponse en cours : votre texte est gardé, envoyez-le ensuite".into());
+                } else if !touche_defilement(&touche, saisie.est_vide(), defilement) {
+                    saisie.touche(&touche);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+async fn switch_by_digit(config: &GlobalConfig, digit: char, history: &mut Vec<String>) {
     let target = if digit == '0' {
         None
     } else {
@@ -674,12 +845,11 @@ async fn switch_by_digit(config: &GlobalConfig, digit: char, history: &mut Vec<S
         match switch_session(config, target.as_deref()).await {
             Ok(seeded) => {
                 *history = seeded;
-                *scroll = 0;
             }
             Err(err) => history.push(format!("Erreur : {err:#}")),
         }
     } else {
-        history.push("Onglet introuvable : vérifiez le numéro dans la barre d’onglets.".into());
+        history.push("Erreur : aucune session à ce numéro (liste dans le panneau, Ctrl+B).".into());
     }
 }
 
@@ -704,13 +874,13 @@ fn lignes_commande(commande: &str) -> Vec<String> {
     };
     let code = resultat["code"].as_i64().unwrap_or(-1);
     let sortie: Vec<&str> = resultat["sortie"].as_str().unwrap_or("").lines().collect();
-    let mut lignes = vec![format!("$ {commande}")];
+    let mut lignes = vec!["┌ sortie".to_string()];
     if sortie.len() > SORTIE_COMMANDE_MAX {
-        lignes.push(format!("  … {} lignes masquées", sortie.len() - SORTIE_COMMANDE_MAX));
+        lignes.push(format!("│ … {} lignes masquées", sortie.len() - SORTIE_COMMANDE_MAX));
     }
     let debut = sortie.len().saturating_sub(SORTIE_COMMANDE_MAX);
-    lignes.extend(sortie[debut..].iter().map(|ligne| format!("  {ligne}")));
-    lignes.push(format!("→ code {code}"));
+    lignes.extend(sortie[debut..].iter().map(|ligne| format!("│ {ligne}")));
+    lignes.push(format!("└ code {code}"));
     lignes
 }
 
@@ -764,8 +934,13 @@ pub async fn run_tui(
     let mut history: Vec<String> = intro;
     let mut souris_active = true;
     history.extend(seed_history(config));
-    let mut input = String::new();
-    let mut scroll: usize = 0;
+    let mut saisie = Saisie::default();
+    for demande in history.iter().filter_map(|ligne| ligne.strip_prefix("vous> ")) {
+        saisie.memoriser(demande);
+    }
+    let mut avis: Option<String> = None;
+    // Moment du dernier Échap : un second quitte ; un chiffre reçu aussitôt est un Alt+chiffre en deux temps.
+    let mut dernier_echap: Option<Instant> = None;
     let mut completer = super::completer::ReplCompleter::new(config);
     let mut menu_sel: usize = 0;
     let mut last_input = String::new();
@@ -773,48 +948,30 @@ pub async fn run_tui(
 
     let result: Result<()> = async {
         loop {
-            if last_input != input {
+            if last_input != saisie.texte() {
                 menu_sel = 0;
-                last_input = input.clone();
+                last_input = saisie.texte().to_string();
             }
-            let menu = if menu_closed_for.as_deref() == Some(input.as_str()) {
+            let menu = if menu_closed_for.as_deref() == Some(saisie.texte()) {
                 vec![]
             } else {
-                menu_entries(&mut completer, &input)
+                menu_entries(&mut completer, saisie.texte())
             };
             if menu_sel >= menu.len() {
                 menu_sel = 0;
             }
-            tui.draw(config, &history, &input, &mut scroll, &menu, menu_sel)?;
+            tui.draw(config, &history, &saisie, Vue { menu: &menu, menu_sel, occupe: None, avis: avis.as_deref() })?;
             let key = match event::read()? {
                 Event::Key(key) => key,
                 Event::Mouse(souris) => {
-                    match souris.kind {
-                        MouseEventKind::ScrollUp => scroll = scroll.saturating_add(3),
-                        MouseEventKind::ScrollDown => scroll = scroll.saturating_sub(3),
-                        MouseEventKind::Down(MouseButton::Left) => selection::debut(souris.column, souris.row),
-                        MouseEventKind::Drag(MouseButton::Left) => selection::glisser(souris.column, souris.row),
-                        MouseEventKind::Up(MouseButton::Left) => {
-                            if let Some(texte) = selection::terminer() {
-                                let nombre = texte.chars().count();
-                                match crate::utils::set_text(&texte) {
-                                    Ok(()) => history.push(format!("✓ {nombre} caractères copiés.")),
-                                    Err(err) => history.push(format!("Erreur : copie impossible ({err:#})")),
-                                }
-                                // Le message ajouté ne doit pas faire glisser la vue quand on a défilé.
-                                if scroll > 0 {
-                                    scroll = scroll.saturating_add(1);
-                                }
-                            }
-                        }
-                        _ => {}
+                    if let Some(message) = traiter_souris(souris, &mut tui.defilement) {
+                        avis = Some(message);
                     }
                     continue;
                 }
                 // Texte collé ou dicté (Hex) : inséré dans la saisie, sans l’envoyer.
                 Event::Paste(texte) => {
-                    input.push_str(&texte.replace(['\r', '\n'], " "));
-                    scroll = 0;
+                    saisie.inserer(&texte);
                     continue;
                 }
                 _ => continue,
@@ -822,6 +979,8 @@ pub async fn run_tui(
             if key.kind == KeyEventKind::Release {
                 continue;
             }
+            avis = None;
+            let echap_precedent = dernier_echap.take();
             if !menu.is_empty() {
                 match key.code {
                     KeyCode::Up => {
@@ -833,42 +992,45 @@ pub async fn run_tui(
                         continue;
                     }
                     KeyCode::Tab => {
-                        input = format!("{} ", menu[menu_sel].0);
+                        saisie.definir(format!("{} ", menu[menu_sel].0));
                         continue;
                     }
                     KeyCode::Esc => {
-                        menu_closed_for = Some(input.clone());
+                        menu_closed_for = Some(saisie.texte().to_string());
                         continue;
                     }
-                    KeyCode::Enter => {
-                        input = menu[menu_sel].0.clone();
+                    KeyCode::Enter if key.modifiers.is_empty() => {
+                        saisie.definir(menu[menu_sel].0.clone());
                     }
                     _ => {}
                 }
             }
+            if touche_defilement(&key, saisie.est_vide(), &mut tui.defilement) {
+                continue;
+            }
+            let ctrl = key.modifiers == KeyModifiers::CONTROL;
             match key.code {
-                KeyCode::Esc => {
-                    // Alt+chiffre peut arriver en deux événements (Échap puis chiffre).
-                    let mut alt_digit: Option<char> = None;
-                    if event::poll(std::time::Duration::from_millis(300)).unwrap_or(false) {
-                        if let Event::Key(next) = event::read()? {
-                            if let KeyCode::Char(digit @ '0'..='9') = next.code {
-                                alt_digit = Some(digit);
-                            }
-                        }
-                    }
-                    match alt_digit {
-                        Some(digit) => {
-                            switch_by_digit(config, digit, &mut history, &mut scroll).await;
-                        }
-                        None => break,
+                // Échap et Ctrl+C reculent d’un cran : effacer, revenir en bas, puis quitter à la seconde fois.
+                KeyCode::Esc | KeyCode::Char('c') if key.code == KeyCode::Esc || ctrl => {
+                    if !saisie.est_vide() {
+                        saisie.vider();
+                    } else if echap_precedent.is_some() {
+                        break;
+                    } else if tui.defilement.lignes > 0 {
+                        tui.defilement.bas();
+                    } else {
+                        dernier_echap = Some(Instant::now());
+                        avis = Some("Encore une fois pour quitter".into());
                     }
                 }
-                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    input.clear();
+                KeyCode::Char('d') if ctrl => break,
+                KeyCode::Char('b') if ctrl => {
+                    tui.panneau = !tui.panneau;
+                    if terminal::size()?.0 < 100 {
+                        avis = Some("Le panneau demande un terminal d’au moins 100 colonnes".into());
+                    }
                 }
-                KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char('t') if ctrl => {
                     tui.pause()?;
                     tui.effacer()?;
                     let default_name = format!("session-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
@@ -879,7 +1041,10 @@ pub async fn run_tui(
                     match chosen {
                         Ok(Some(name)) if !name.trim().is_empty() => {
                             match switch_session(config, Some(name.trim())).await {
-                                Ok(seeded) => { history = seeded; scroll = 0; }
+                                Ok(seeded) => {
+                                    history = seeded;
+                                    tui.defilement.bas();
+                                }
                                 Err(err) => history.push(format!("Erreur : {err:#}")),
                             }
                         }
@@ -887,87 +1052,57 @@ pub async fn run_tui(
                         Err(err) => history.push(format!("Erreur : {err}")),
                     }
                 }
-                KeyCode::Char(digit @ '0'..='9') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    switch_by_digit(config, digit, &mut history, &mut scroll).await;
+                KeyCode::Char(digit @ '0'..='9')
+                    if key.modifiers == KeyModifiers::ALT
+                        || echap_precedent.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) =>
+                {
+                    switch_by_digit(config, digit, &mut history).await;
+                    tui.defilement.bas();
                 }
-                KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    tui.pause()?;
-                    tui.effacer()?;
-                    let mut commands = available_command_names(config);
-                    if commands.contains(&".agent") {
-                        commands.push(".agent new");
-                    }
-                    let choice = Select::new("Commandes AIChat :", commands).prompt_skippable();
-                    tui.resume()?;
-                    match choice {
-                        Ok(Some(command)) => input = command.to_string(),
-                        Ok(None) => {}
-                        Err(err) => history.push(format!("Erreur : {err}")),
-                    }
+                // La palette est le menu des commandes : même liste, même filtre, sans quitter l’écran.
+                KeyCode::Char('p') if ctrl => {
+                    menu_closed_for = None;
+                    saisie.definir(".");
                 }
-                KeyCode::Tab if input.is_empty() => {
+                KeyCode::Tab if saisie.est_vide() => {
                     tui.pause()?;
                     cycle_agent(config, &mut history, &abort_signal).await;
                     tui.resume()?;
                 }
-                KeyCode::Tab if input.starts_with('.') => {
-                    if let Some(suggestion) = completer.complete(&input, input.len()).first() {
-                        input.replace_range(
-                            suggestion.span.start..suggestion.span.end,
-                            &suggestion.value,
-                        );
+                KeyCode::Tab if saisie.texte().starts_with('.') => {
+                    let mut texte = saisie.texte().to_string();
+                    if let Some(suggestion) = completer.complete(&texte, texte.len()).first() {
+                        texte.replace_range(suggestion.span.start..suggestion.span.end, &suggestion.value);
+                        saisie.definir(texte);
                     }
                 }
                 KeyCode::F(2) => {
                     souris_active = !souris_active;
-                    if souris_active {
+                    avis = Some(if souris_active {
                         execute!(stdout(), EnableMouseCapture)?;
-                        history.push("Molette de souris active (F2 pour sélectionner du texte).".into());
+                        "Souris gérée par aichat-code : molette, sélection et copie".into()
                     } else {
                         execute!(stdout(), DisableMouseCapture)?;
-                        history.push(
-                            "Sélection de texte active : sélectionnez à la souris puis copiez avec le raccourci du terminal. F2 pour revenir à la molette.".into(),
-                        );
-                    }
+                        "Souris rendue au terminal · F2 pour revenir".into()
+                    });
                 }
-                KeyCode::PageUp => {
-                    scroll = scroll.saturating_add(page_defilement());
-                }
-                KeyCode::PageDown => {
-                    scroll = scroll.saturating_sub(page_defilement());
-                }
-                KeyCode::Up => {
-                    scroll = scroll.saturating_add(3);
-                }
-                KeyCode::Down => {
-                    scroll = scroll.saturating_sub(3);
-                }
-                KeyCode::Home => {
-                    scroll = usize::MAX / 2;
-                }
-                KeyCode::End => {
-                    scroll = 0;
-                }
-                KeyCode::Backspace => {
-                    scroll = 0;
-                    input.pop();
-                }
-                KeyCode::Enter => {
-                    if input.trim().is_empty() {
+                KeyCode::Enter if key.modifiers.is_empty() => {
+                    if saisie.texte().trim().is_empty() {
                         continue;
                     }
-                    scroll = 0;
-                    let line = std::mem::take(&mut input);
+                    tui.defilement.bas();
+                    let line = saisie.prendre();
                     let line = match line.trim() {
                         "help" | "/help" => ".help".to_string(),
                         "outils" | "/tools" => ".tools".to_string(),
                         _ => line,
                     };
-                    history.push(format!("vous> {line}"));
+                    history.extend(lignes_vous(&line));
                     if let Some(commande) = line.trim().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty()) {
                         // Commande tapée par l’utilisateur : lancée directement, sans passer par le modèle.
+                        let vue = Vue { occupe: Some("Commande en cours…"), ..Default::default() };
+                        tui.draw(config, &history, &saisie, vue)?;
                         history.extend(lignes_commande(commande));
-                        scroll = 0;
                         continue;
                     }
                     if let Some((path, infer)) = requested_directory(&line) {
@@ -980,14 +1115,13 @@ pub async fn run_tui(
                         continue;
                     }
                     if let Some((".codefile", Some(description))) = parse_command(&line) {
-                        history.push("Génération des fichiers… Ctrl+C pour interrompre.".into());
-                        tui.draw(config, &history, &input, &mut scroll, &[], 0)?;
+                        let vue = Vue { occupe: Some("Génération des fichiers · Ctrl+C pour interrompre"), ..Default::default() };
+                        tui.draw(config, &history, &saisie, vue)?;
                         tui.pause()?;
                         abort_signal.reset();
                         let result =
                             codefile_generate(config, description, abort_signal.clone()).await;
                         tui.resume()?;
-                        history.pop();
                         match result {
                             Ok(report) => history.extend(report.lines().map(str::to_owned)),
                             Err(err) => history.push(format!("Erreur : {err:#}")),
@@ -1004,15 +1138,8 @@ pub async fn run_tui(
                             }
                             ".help" => {
                                 let text = super::dump_repl_help_text(config);
-                                let (width, height) = terminal::size()?;
-                                let rows = text
-                                    .lines()
-                                    .map(|line| {
-                                        wrap_line(line, width.saturating_sub(1) as usize).len()
-                                    })
-                                    .sum::<usize>();
+                                tui.defilement.depuis = Some(history.len());
                                 history.extend(text.lines().map(str::to_owned));
-                                scroll = rows.saturating_sub(height.saturating_sub(4) as usize);
                                 continue;
                             }
                             ".tools" => Some(super::tools_help(config)),
@@ -1028,7 +1155,7 @@ pub async fn run_tui(
                                     );
                                     history.clear();
                                     history.extend(texte.lines().map(str::to_owned));
-                                    scroll = 0;
+                                    tui.defilement.depuis = Some(0);
                                     continue;
                                 }
                                 Some(match nom {
@@ -1062,6 +1189,7 @@ pub async fn run_tui(
                             _ => None,
                         };
                         if let Some(text) = captured {
+                            tui.defilement.depuis = Some(history.len());
                             for text_line in text.lines() {
                                 history.push(text_line.to_string());
                             }
@@ -1087,48 +1215,47 @@ pub async fn run_tui(
                                     .map(|session| session.name().to_string());
                                 if after_session != before_session {
                                     history = seed_history(config);
-                                    scroll = 0;
+                                    tui.defilement.bas();
                                 }
                             }
                             Err(err) => history.push(format!("Erreur : {err}")),
                         }
                         continue;
                     }
-                    let marque = history.len();
-                    history.push("Génération… Ctrl+C pour interrompre.".into());
-                    tui.draw(config, &history, &input, &mut scroll, &[], 0)?;
-                    // Écran alternatif conservé pendant la génération : les sorties d’outils
-                    // restent hors de l’historique du terminal, puis ratatui redessine tout.
-                    tui.pause()?;
                     abort_signal.reset();
                     let input_obj = Input::from_str(config, &line, None);
                     let streamed = input_obj.stream();
                     let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<Progres>();
-                    crate::utils::SPINNER_MUET.store(true, std::sync::atomic::Ordering::Relaxed);
+                    crate::utils::SPINNER_MUET.store(true, Ordering::Relaxed);
                     let mut live: Option<String> = None;
+                    let debut = Instant::now();
                     let result = {
                         let appel = super::ask_avec_progres(config, abort_signal.clone(), input_obj, true, false, Some(progres_tx));
                         tokio::pin!(appel);
+                        let mut image = tokio::time::interval(Duration::from_millis(80));
+                        image.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         loop {
                             tokio::select! {
                                 res = &mut appel => break res,
-                                Some(evt) = progres_rx.recv() => {
-                                    appliquer_progres(&mut history, &mut live, evt);
-                                    while let Ok(suite) = progres_rx.try_recv() {
-                                        appliquer_progres(&mut history, &mut live, suite);
-                                    }
-                                    let vue = vue_avec_direct(&history, &live);
-                                    tui.draw(config, &vue, &input, &mut scroll, &[], 0)?;
+                                Some(evt) = progres_rx.recv() => appliquer_progres(&mut history, &mut live, evt),
+                                _ = image.tick() => {
+                                    lire_pendant_generation(&mut saisie, &mut tui.defilement, &mut avis, &abort_signal)?;
+                                    let vue = Vue {
+                                        occupe: Some(&texte_activite(debut.elapsed(), abort_signal.aborted())),
+                                        avis: avis.as_deref(),
+                                        ..Default::default()
+                                    };
+                                    tui.draw(config, &vue_avec_direct(&history, &live), &saisie, vue)?;
                                 }
                             }
                         }
                     };
-                    crate::utils::SPINNER_MUET.store(false, std::sync::atomic::Ordering::Relaxed);
-                    tui.resume()?;
-                    history.remove(marque);
+                    crate::utils::SPINNER_MUET.store(false, Ordering::Relaxed);
                     while let Ok(suite) = progres_rx.try_recv() {
                         appliquer_progres(&mut history, &mut live, suite);
                     }
+                    // Un outil externe a pu écrire sur l’écran : tout est redessiné.
+                    A_REDESSINER.store(true, Ordering::Relaxed);
                     match result {
                         Ok(_) if streamed => {}
                         Ok(_) => {
@@ -1147,15 +1274,12 @@ pub async fn run_tui(
                         Err(err) => history.push(format!("Erreur : {err}")),
                     }
                 }
-                KeyCode::Char(ch) => {
-                    scroll = 0;
-                    if !key.modifiers.contains(KeyModifiers::CONTROL)
-                        && !key.modifiers.contains(KeyModifiers::ALT)
-                    {
-                        input.push(ch);
+                _ => {
+                    if saisie.touche(&key) && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                        // Une commande rappelée ne doit pas ouvrir le menu, qui capterait les flèches.
+                        menu_closed_for = Some(saisie.texte().to_string());
                     }
                 }
-                _ => {}
             }
         }
         Ok(())
@@ -1216,8 +1340,9 @@ mod tests {
 
     #[test]
     fn presentation_respects_terminal_width_and_filters_controls() {
-        assert_eq!(truncate("bonjour", 0), "");
-        assert_eq!(truncate("été", 2), "ét");
+        assert_eq!(abreger("bonjour", 0), "");
+        assert_eq!(abreger("été", 2), "é…");
+        assert_eq!(abreger("été", 3), "été");
         assert_eq!(wrap_line("ab界c", 4), vec!["ab界", "c"]);
         assert_eq!(wrap_line("a\u{1b}b", 10), vec!["ab"]);
     }
@@ -1229,27 +1354,46 @@ mod tests {
     }
 
     #[test]
-    fn activity_panel_shows_turn_tools_and_modified_files() {
-        let history = vec![
-            "vous> corrige".to_string(),
-            "⏳ Réflexion… (tour 2/40)".to_string(),
-            "[1/40 · /tmp/p] ⚙ fs_read a.rs → 3 caractères".to_string(),
-            "[2/40 · /tmp/p] ⚙ cmd_run cargo test → code 1".to_string(),
-            "✓ Fichier modifié : a.rs".to_string(),
-        ];
-        let lignes = lignes_activite(&history);
-        assert!(lignes.iter().any(|(l, _)| l == "Réflexion… (tour 2/40)"));
-        assert!(lignes.iter().any(|(l, _)| l == "⚙ cmd_run cargo test → code 1"));
-        assert!(lignes.iter().any(|(l, _)| l == "✓ Fichier modifié : a.rs"));
-        assert!(!lignes.iter().any(|(l, _)| l.starts_with("vous>")));
+    fn le_panneau_resume_outils_et_fichiers() {
+        let history: Vec<String> = [
+            "vous> corrige",
+            "[1/40 · /tmp/p] ⚙ fs_edit a.rs → ok",
+            "✓ Fichier modifié : a.rs (+1 −1)",
+            "[2/40 · /tmp/p] ⚙ cmd_run cargo test → code 1",
+            "✓ Fichier modifié : b.rs",
+            "✓ Fichier modifié : a.rs (+4 −2)",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(fichiers_modifies(&history), vec!["b.rs", "a.rs (+4 −2)"]);
+        let outils = outils_recents(&history);
+        assert_eq!(outils[0].0, "fs_edit a.rs → ok");
+        assert_eq!(outils[1].0, "✗ cmd_run cargo test → code 1");
     }
 
     #[test]
-    fn conversation_colors_distinguish_speakers_and_errors() {
-        assert_eq!(history_color("vous> Bonjour"), Color::Cyan);
-        assert_eq!(history_color("aichat> Bonjour"), Color::Green);
-        assert_eq!(history_color("Erreur : test"), Color::Red);
-        assert_eq!(history_color("texte ordinaire"), Color::Reset);
+    fn la_vue_reste_fixe_quand_du_texte_arrive() {
+        let mut d = Defilement::default();
+        assert_eq!(d.cadrer(80, 100, 20), (80, 100));
+        d.monter(30);
+        assert_eq!(d.cadrer(80, 100, 20), (50, 70));
+        assert_eq!(d.cadrer(80, 110, 20), (50, 70));
+        d.monter(usize::MAX);
+        assert_eq!(d.cadrer(80, 110, 20), (0, 20));
+        d.bas();
+        assert_eq!(d.cadrer(80, 120, 20), (100, 120));
+    }
+
+    #[test]
+    fn un_agent_de_lecture_est_annonce_comme_tel() {
+        assert!(outils_en_lecture("fs_read,fs_list"));
+        assert!(!outils_en_lecture("all"));
+        assert!(!outils_en_lecture("fs_read, cmd_run"));
+    }
+
+    #[test]
+    fn une_demande_sur_plusieurs_lignes_garde_son_auteur() {
+        assert_eq!(lignes_vous("a\nb"), vec!["vous> a", "vous> b"]);
     }
 }
 
@@ -1275,8 +1419,6 @@ mod tests_commande_bang {
     #[test]
     fn commande_bang_affiche_sortie_et_code_de_retour() {
         let lignes = lignes_commande("echo bonjour; exit 3");
-        assert_eq!(lignes.first().map(String::as_str), Some("$ echo bonjour; exit 3"));
-        assert!(lignes.iter().any(|l| l == "  bonjour"));
-        assert_eq!(lignes.last().map(String::as_str), Some("→ code 3"));
+        assert_eq!(lignes, vec!["┌ sortie", "│ bonjour", "└ code 3"]);
     }
 }

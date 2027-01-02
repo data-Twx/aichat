@@ -6,9 +6,10 @@
 
 use ratatui::{
     layout::Rect,
-    style::{Modifier, Style},
+    style::Modifier,
     text::{Line, Span},
 };
+use super::presentation::{regrouper, LigneStylee};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -128,39 +129,42 @@ fn texte(lignes: &[String], a: (usize, usize), b: (usize, usize)) -> String {
             caracteres.len()
         };
         let partie: String = caracteres.get(depart..arrivee.max(depart)).unwrap_or(&[]).iter().collect();
-        // La première espace du rendu est une marge, elle n’est pas copiée.
-        morceaux.push(partie.strip_prefix(' ').unwrap_or(&partie).to_string());
+        // La marge et le bord des cadres appartiennent au rendu : ils ne sont pas copiés.
+        let partie = if depart == 0 { partie.strip_prefix(' ').unwrap_or(&partie) } else { &partie };
+        let partie = if depart <= 1 {
+            ["│ ", "▌ ", "▏ "].iter().find_map(|bord| partie.strip_prefix(bord)).unwrap_or(partie)
+        } else {
+            partie
+        };
+        morceaux.push(partie.to_string());
     }
     morceaux.join("\n")
 }
 
 /// Ligne rendue avec la partie sélectionnée en vidéo inversée.
-pub fn rendre_ligne(absolue: usize, texte: &str, style: Style) -> Line<'static> {
-    let Some(((debut_l, debut_c), (fin_l, fin_c))) = bornes() else {
-        return Line::from(Span::styled(texte.to_string(), style));
+pub fn rendre_ligne(absolue: usize, ligne: &LigneStylee) -> Line<'static> {
+    let choisis = bornes().and_then(|((debut_l, debut_c), (fin_l, fin_c))| {
+        (debut_l..=fin_l).contains(&absolue).then(|| {
+            let depart = if absolue == debut_l { debut_c } else { 0 };
+            let arrivee = if absolue == fin_l { fin_c + 1 } else { usize::MAX };
+            depart..arrivee
+        })
+    });
+    let morceaux = match choisis {
+        None => ligne.clone(),
+        Some(choisis) => regrouper(
+            ligne
+                .iter()
+                .flat_map(|(texte, style)| texte.chars().map(move |c| (c, *style)))
+                .enumerate()
+                .map(|(i, (c, style))| {
+                    let style = if choisis.contains(&i) { style.add_modifier(Modifier::REVERSED) } else { style };
+                    (c, style)
+                })
+                .collect(),
+        ),
     };
-    if absolue < debut_l || absolue > fin_l {
-        return Line::from(Span::styled(texte.to_string(), style));
-    }
-    let caracteres: Vec<char> = texte.chars().collect();
-    let depart = if absolue == debut_l { debut_c } else { 0 };
-    let arrivee = if absolue == fin_l {
-        (fin_c + 1).min(caracteres.len())
-    } else {
-        caracteres.len()
-    };
-    if depart >= arrivee {
-        return Line::from(Span::styled(texte.to_string(), style));
-    }
-    let avant: String = caracteres[..depart].iter().collect();
-    let milieu: String = caracteres[depart..arrivee].iter().collect();
-    let apres: String = caracteres[arrivee..].iter().collect();
-    let inverse = style.add_modifier(Modifier::REVERSED);
-    Line::from(vec![
-        Span::styled(avant, style),
-        Span::styled(milieu, inverse),
-        Span::styled(apres, style),
-    ])
+    Line::from(morceaux.into_iter().map(|(texte, style)| Span::styled(texte, style)).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
@@ -177,13 +181,19 @@ mod tests {
     }
 
     #[test]
+    fn le_bord_des_cadres_n_est_pas_copie() {
+        let lignes = vec![" │ fn main() {".to_string(), " │     a();".to_string(), " │ }".to_string()];
+        assert_eq!(texte(&lignes, (0, 1), (2, 3)), "fn main() {\n    a();\n}");
+    }
+
+    #[test]
     fn rendu_inverse_seulement_la_partie_choisie() {
         {
             let mut etat = etat();
             etat.ancre = Some((0, 1));
             etat.curseur = Some((0, 3));
         }
-        let ligne = rendre_ligne(0, " abcdef", Style::default());
+        let ligne = rendre_ligne(0, &vec![(" abcdef".to_string(), Default::default())]);
         assert_eq!(ligne.spans.len(), 3);
         assert_eq!(ligne.spans[0].content, " ");
         assert_eq!(ligne.spans[1].content, "abc");

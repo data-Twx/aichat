@@ -52,6 +52,11 @@ pub fn definir(taches: Vec<Tache>) {
     *TACHES.lock().unwrap_or_else(|e| e.into_inner()) = taches;
 }
 
+/// Copie de la liste courante (panneau du TUI).
+pub fn taches() -> Vec<Tache> {
+    TACHES.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// Nombre de tâches terminées et total.
 pub fn avancement() -> (usize, usize) {
     let taches = TACHES.lock().unwrap_or_else(|e| e.into_inner());

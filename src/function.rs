@@ -235,7 +235,8 @@ impl ToolCall {
             mcp_autorise(config.read().perm_level(), &self.name)?;
             let resume = crate::mcp::resume_appel(&self.name, &self.arguments);
             if !confirmer_avec_session(
-                &format!("L’agent demande d’utiliser un outil MCP :\n  {resume}\nAutoriser ?"),
+                "Utiliser cet outil MCP ?",
+                &resume,
                 &format!("mcp:{}", self.name),
             ) {
                 bail!("Outil MCP refusé par l’utilisateur : {}", self.name);
@@ -614,9 +615,17 @@ fn memoriser_pour_session(cle: &str) {
 }
 
 /// Confirmation à trois réponses : oui, non, ou toujours pour cette session pour la clé donnée.
-fn confirmer_avec_session(message: &str, cle: &str) -> bool {
+fn confirmer_avec_session(titre: &str, detail: &str, cle: &str) -> bool {
     if autorise_pour_session(cle) {
         return true;
+    }
+    if crate::repl::dialogue::TUI_ACTIF.load(std::sync::atomic::Ordering::Relaxed) {
+        let choix = [("Oui", 'o'), ("Toujours pour cette session", 't'), ("Non", 'n')];
+        let reponse = crate::repl::dialogue::choisir(titre, detail, &choix);
+        if reponse == Some(1) {
+            memoriser_pour_session(cle);
+        }
+        return matches!(reponse, Some(0 | 1));
     }
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
@@ -626,7 +635,11 @@ fn confirmer_avec_session(message: &str, cle: &str) -> bool {
     if brut {
         let _ = crossterm::terminal::disable_raw_mode();
     }
-    let choix = inquire::Select::new(message, vec!["Oui", "Non", "Toujours pour cette session"]).prompt();
+    let choix = inquire::Select::new(
+        &format!("{titre}\n  {detail}\n"),
+        vec!["Oui", "Non", "Toujours pour cette session"],
+    )
+    .prompt();
     if brut {
         let _ = crossterm::terminal::enable_raw_mode();
     }
@@ -643,13 +656,18 @@ fn confirmer_avec_session(message: &str, cle: &str) -> bool {
 /// Demande à l’utilisateur de confirmer la commande. Sans terminal interactif, refus.
 fn confirmer_commande(commande: &str) -> bool {
     confirmer_avec_session(
-        &format!("L’agent demande d’exécuter cette commande dans le dossier courant :\n  {commande}\nAutoriser ?"),
+        "Exécuter cette commande dans le dossier courant ?",
+        commande,
         &format!("cmd:{commande}"),
     )
 }
 
 /// Demande une confirmation explicite à l’utilisateur ; refus par défaut hors terminal.
 pub(crate) fn confirmer(message: &str) -> bool {
+    if crate::repl::dialogue::TUI_ACTIF.load(std::sync::atomic::Ordering::Relaxed) {
+        let choix = [("Non", 'n'), ("Oui", 'o')];
+        return crate::repl::dialogue::choisir("Confirmation", message, &choix) == Some(1);
+    }
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return false;
@@ -1003,6 +1021,6 @@ mod tests_autorisation_session {
         memoriser_pour_session("cmd:cargo test-unique");
         assert!(autorise_pour_session("cmd:cargo test-unique"));
         assert!(!autorise_pour_session("cmd:cargo test-unique --all"));
-        assert!(confirmer_avec_session("?", "cmd:cargo test-unique"));
+        assert!(confirmer_avec_session("?", "", "cmd:cargo test-unique"));
     }
 }

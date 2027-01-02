@@ -13,7 +13,7 @@ Le binaire s’appelle **`aichat-code`**. L’interface, les messages et la docu
 | Domaine | Apport du fork |
 |---|---|
 | **Écran d’accueil** | Au lancement, `aichat-code` demande le dossier de travail (avec une analyse locale de ce dossier, affichée seulement), puis l’agent à démarrer : `code`, `analyst`, `plan`, reprise d’une session ou sans agent. Taper `.` dans la saisie ouvre un menu déroulant des commandes. |
-| **TUI unique** | Le chat interactif est un TUI plein écran bâti sur ratatui : fenêtres encadrées, défilement et molette de souris, réponse streamée au fil de la génération, raisonnement et sorties de commande présentés à part, panneau d’activité. Chaque appel d’outil apparaît dans l’historique (`⚙ fs_read AGENTS.md → 592 caractères`). |
+| **TUI unique** | Le chat interactif est un TUI plein écran bâti sur ratatui : conversation mise en forme (titres, listes, code, diff coloré de chaque modification), réponse streamée au fil de la génération, panneau latéral (tâches, fichiers modifiés, outils récents, sessions). La couleur de la saisie indique l’agent actif, et les confirmations s’ouvrent dans une fenêtre au centre de l’écran. |
 | **Saisie** | Saisie sur deux lignes avec le modèle et le débit affichés, collage et dictée (Hex) insérés sans envoi. |
 | **Retour arrière** | `.undo` annule la dernière écriture de fichier de l’agent, après confirmation. Un point de retour Git (`git stash create`) est créé avant chaque écriture dans un dépôt ; aucune copie n’est écrite sur le disque. |
 | **Serveurs MCP** | Client MCP en stdio : les outils des serveurs déclarés dans `mcp.json` sont proposés à l’agent sous `mcp__<serveur>__<outil>`. Chaque appel est confirmé, et n’est autorisé qu’au niveau `.perm rwx-`. `.mcp` affiche l’état des serveurs. |
@@ -105,7 +105,7 @@ L’agent appelle `fs_write` pour créer `Cargo.toml` et `src/main.rs` ; le TUI 
 
 - `Ctrl+T` crée une nouvelle session (nom proposé automatiquement, modifiable).
 - `Alt+1`…`Alt+9` rouvre la session correspondante et restaure son historique ; `Alt+0` revient à l’état sans session.
-- Les onglets et la colonne gauche indiquent la session active, les sessions sauvegardées, le dossier courant et les RAG installés.
+- Le panneau de droite (terminal d’au moins 100 colonnes, `Ctrl+B` pour le masquer) indique la session active, les sessions sauvegardées et les RAG installés ; le dossier courant et la branche Git sont dans l’en-tête.
 
 ## Commandes utiles du TUI
 
@@ -129,7 +129,22 @@ L’agent appelle `fs_write` pour créer `Cargo.toml` et `src/main.rs` ; le TUI 
 
 Dans la saisie, une ligne qui commence par `.` ouvre un menu déroulant des commandes : `↑`/`↓` pour choisir, `Tab` pour compléter, `Entrée` pour lancer, `Échap` pour fermer. Après 40 tours d’outils d’affilée, le TUI fait une pause : tapez `continue` pour reprendre.
 
-Raccourcis : `Entrée` envoyer · `Échap` ou `Ctrl+D` quitter · `Ctrl+P` palette de commandes · `Ctrl+T` nouvelle session · `Alt+0..9` onglets · `Tab` compléter une commande · `PgUp`/`PgDn`/`Home`/`End` parcourir l’historique. Dans le TUI, une ligne commençant par `.` est exécutée comme commande AIChat, pas envoyée au modèle ; `/help` et `help` sont acceptés comme raccourcis vers `.help`.
+| Raccourci | Effet |
+|---|---|
+| `Entrée` / `Alt+Entrée` (ou `Ctrl+J`) | Envoyer / aller à la ligne |
+| `↑` `↓` | Rappeler les demandes précédentes, ou changer de ligne dans une saisie multiligne |
+| `Ctrl+←` `Ctrl+→`, `Ctrl+A` `Ctrl+E`, `Ctrl+W` `Ctrl+U` `Ctrl+K` | Se déplacer par mot ou par ligne, effacer un mot ou une partie de ligne |
+| `Tab` (saisie vide) | Agent suivant : build, plan, analyst |
+| `Ctrl+P` | Ouvrir le menu des commandes |
+| `Ctrl+B` | Afficher ou masquer le panneau |
+| `Ctrl+T`, `Alt+0..9` | Nouvelle session, changer de session |
+| `PgUp` `PgDn`, `Maj+↑` `Maj+↓`, molette | Parcourir la conversation ; `Fin` revient en bas |
+| Glisser à la souris | Sélectionner et copier ; `F2` rend la souris au terminal |
+| `Échap` ou `Ctrl+C` | Interrompre la réponse, sinon effacer la saisie ; deux fois pour quitter (`Ctrl+D` quitte aussitôt) |
+
+Pendant une réponse, on peut défiler et préparer la demande suivante ; elle part quand on appuie sur `Entrée` une fois la réponse terminée.
+
+Dans le TUI, une ligne commençant par `.` est exécutée comme commande AIChat, pas envoyée au modèle ; `/help` et `help` sont acceptés comme raccourcis vers `.help`.
 
 ## Serveurs MCP
 
@@ -176,7 +191,7 @@ Le niveau peut être réglé par `.perm <niveau>`, `.set perm_level <niveau>`, l
 
 ## Vérifications du fork
 
-- `cargo test --locked --offline` : 55 tests unitaires (dont outils `fs_*` et `cmd_run`, permissions `.perm` y compris pour MCP, points de retour `.undo` sur un dépôt Git temporaire, parsing `.codefile` multi-fichiers, écran d’accueil, analyse de dossier, menu des commandes, lignes d’outils du TUI, jetons OAuth créés en `0600`).
+- `cargo test --locked --offline` : 81 tests unitaires (dont outils `fs_*` et `cmd_run`, permissions `.perm` y compris pour MCP, points de retour `.undo` sur un dépôt Git temporaire, parsing `.codefile` multi-fichiers, écran d’accueil, analyse de dossier, menu des commandes, lignes d’outils du TUI, jetons OAuth créés en `0600`).
 - Démonstrations vérifiées en réel sur ce fork : agent `dev` créé depuis le TUI, calculatrice Rust générée puis compilée, session reprise dans un onglet. Les captures utilisent un dossier et des noms de sessions synthétiques.
 
 ## Licence et crédits

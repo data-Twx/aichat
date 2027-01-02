@@ -148,8 +148,9 @@ pub fn diff_depot() -> String {
     }
     let patch = git(&dir, &["diff"]).unwrap_or_default();
     let lignes: Vec<&str> = patch.lines().collect();
-    let mut texte = vec![resume];
-    texte.extend(lignes.iter().take(80).map(|l| l.to_string()));
+    let mut texte = vec![resume, "┌ diff".to_string()];
+    texte.extend(lignes.iter().take(80).map(|l| format!("│ {l}")));
+    texte.push("└".to_string());
     if lignes.len() > 80 {
         texte.push(format!("… {} lignes de patch masquées", lignes.len() - 80));
     }

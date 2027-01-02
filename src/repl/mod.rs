@@ -1,6 +1,9 @@
 mod accueil;
 mod analyse;
 mod completer;
+pub(crate) mod dialogue;
+mod presentation;
+mod saisie;
 mod selection;
 mod tui;
 pub use accueil::run_accueil;
@@ -653,7 +656,8 @@ async fn ask_avec_progres(
         }
         for result in &tool_results {
             emettre(&mut files, &progres, ligne_outil_avec_contexte(result, tour, &cwd));
-            if result.call.name == "cmd_run" {
+            // Commande refusée : pas de code de retour, donc pas de cadre de sortie vide.
+            if result.call.name == "cmd_run" && result.output.get("code").is_some() {
                 for ligne in bloc_sortie_commande(&result.output) {
                     emettre(&mut files, &progres, ligne);
                 }
@@ -664,6 +668,9 @@ async fn ask_avec_progres(
                         .map(|resume| format!(" ({resume})"))
                         .unwrap_or_default();
                     emettre(&mut files, &progres, format!("✓ Fichier modifié : {path}{resume}"));
+                    for ligne in apercu_modification(&result.call.arguments) {
+                        emettre(&mut files, &progres, ligne);
+                    }
                     if let Some(verification) = result.output.get("verification").and_then(|v| v.as_str()) {
                         for ligne in verification.lines() {
                             emettre(&mut files, &progres, format!("  {ligne}"));
@@ -719,6 +726,36 @@ fn bloc_sortie_commande(sortie: &serde_json::Value) -> Vec<String> {
     bloc
 }
 
+/// Arguments d’un appel d’outil, reçus en objet ou en texte JSON selon le fournisseur.
+fn arguments_outil(arguments: &serde_json::Value) -> serde_json::Value {
+    match arguments {
+        serde_json::Value::String(texte) => serde_json::from_str(texte).unwrap_or(serde_json::Value::Null),
+        valeur => valeur.clone(),
+    }
+}
+
+/// Aperçu d’un `fs_edit` : texte retiré puis texte ajouté, sans les lignes communes aux bords.
+fn apercu_modification(arguments: &serde_json::Value) -> Vec<String> {
+    const LIGNES_MAX: usize = 10;
+    let arguments = arguments_outil(arguments);
+    let lire = |cles: [&str; 3]| cles.iter().find_map(|cle| arguments.get(*cle)).and_then(|v| v.as_str());
+    let (Some(avant), Some(apres)) = (lire(["old", "old_text", "search"]), lire(["new", "new_text", "replace"])) else {
+        return vec![];
+    };
+    let (avant, apres): (Vec<&str>, Vec<&str>) = (avant.lines().collect(), apres.lines().collect());
+    let debut = avant.iter().zip(&apres).take_while(|(a, b)| a == b).count();
+    let fin = avant[debut..].iter().rev().zip(apres[debut..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let mut bloc = vec!["┌ diff".to_string()];
+    for (signe, lignes) in [('-', &avant[debut..avant.len() - fin]), ('+', &apres[debut..apres.len() - fin])] {
+        bloc.extend(lignes.iter().take(LIGNES_MAX).map(|ligne| format!("│ {signe}{ligne}")));
+        if lignes.len() > LIGNES_MAX {
+            bloc.push(format!("│ … {} lignes « {signe} » masquées (.diff pour tout voir)", lignes.len() - LIGNES_MAX));
+        }
+    }
+    bloc.push("└".to_string());
+    bloc
+}
+
 /// Résumé minimal injecté au modèle lors d’une reprise après la pause de 40 tours.
 fn resume_hint(objectif: &str, dernier_outil: &str) -> String {
     let objectif: String = objectif.trim().chars().take(160).collect();
@@ -739,12 +776,7 @@ fn ligne_outil_avec_contexte(result: &crate::function::ToolResult, tour: usize, 
 /// Une ligne d’historique par appel d’outil : nom, cible, puis résultat ou erreur.
 fn ligne_outil(result: &crate::function::ToolResult) -> String {
     let nom = result.call.name.as_str();
-    let arguments = match &result.call.arguments {
-        serde_json::Value::String(texte) => {
-            serde_json::from_str(texte.as_str()).unwrap_or(serde_json::Value::Null)
-        }
-        valeur => valeur.clone(),
-    };
+    let arguments = arguments_outil(&result.call.arguments);
     let cible = ["path", "commande"]
         .iter()
         .find_map(|cle| arguments.get(*cle).and_then(|v| v.as_str()))
@@ -1193,5 +1225,21 @@ mod tests_outils {
         assert!(hint.contains("Objectif : Corriger le test qui échoue"));
         assert!(hint.contains("Dernier outil : ⚙ cmd_run cargo test — ✗ erreur"));
         assert!(hint.contains("sans refaire les étapes déjà réussies"));
+    }
+}
+
+#[cfg(test)]
+mod tests_apercu {
+    use super::apercu_modification;
+    use serde_json::json;
+
+    #[test]
+    fn apercu_sans_les_lignes_communes() {
+        let bloc = apercu_modification(&json!({"old": "a\nb\nc", "new": "a\nB\nB2\nc"}));
+        assert_eq!(bloc, vec!["┌ diff", "│ -b", "│ +B", "│ +B2", "└"]);
+        // Arguments transmis en texte JSON, et fs_write (sans ancien texte).
+        let texte = json!("{\"old\": \"x\", \"new\": \"y\"}");
+        assert_eq!(apercu_modification(&texte), vec!["┌ diff", "│ -x", "│ +y", "└"]);
+        assert!(apercu_modification(&json!({"path": "a", "content": "b"})).is_empty());
     }
 }
