@@ -909,14 +909,12 @@ impl Config {
     }
 
     pub fn select_model(&mut self) -> Result<()> {
-        let models = list_models(self, ModelType::Chat);
-        let mut chatgpt_models: Vec<String> = models
+        // Tous les modèles configurés (Magnitude, llamacpp, Ollama…), puis le catalogue ChatGPT
+        // intégré, même si la configuration ne déclare qu’un sous-ensemble des modèles.
+        let mut names: Vec<String> = list_models(self, ModelType::Chat)
             .iter()
-            .filter(|m| m.client_name() == "chatgpt")
             .map(|m| m.id().to_string())
             .collect();
-        // Compléter avec le catalogue fournisseur intégré, même si la
-        // configuration ne déclare qu’un sous-ensemble des modèles.
         if let Some(provider) = crate::client::ALL_PROVIDER_MODELS
             .iter()
             .find(|p| p.provider == "chatgpt")
@@ -926,16 +924,11 @@ impl Config {
                     continue;
                 }
                 let id = format!("chatgpt:{}", model.name);
-                if !chatgpt_models.contains(&id) {
-                    chatgpt_models.push(id);
+                if !names.contains(&id) {
+                    names.push(id);
                 }
             }
         }
-        let names = if chatgpt_models.is_empty() {
-            models.iter().map(|m| m.id().to_string()).collect()
-        } else {
-            chatgpt_models
-        };
         if names.is_empty() {
             bail!("Aucun modèle disponible");
         }

@@ -782,6 +782,28 @@ pub async fn run_tui(
                             }
                             ".tools" => Some(super::tools_help(config)),
                             ".models" => Some(super::models_text(config)),
+                            _ if trimmed == ".model" || trimmed.starts_with(".model ") => {
+                                // Dans le TUI, pas de sélecteur hors écran : liste et changement restent ici.
+                                let nom = trimmed.strip_prefix(".model").map(str::trim).filter(|v| !v.is_empty());
+                                if nom.is_none() {
+                                    // Sans argument : la fenêtre est effacée, puis la liste s'affiche seule.
+                                    let texte = format!(
+                                        "Modèles (● actif) — tapez .model <nom> pour changer\n{}",
+                                        super::models_text(config)
+                                    );
+                                    history.clear();
+                                    history.extend(texte.lines().map(str::to_owned));
+                                    scroll = 0;
+                                    continue;
+                                }
+                                Some(match nom {
+                                    None => String::new(),
+                                    Some(nom) => match config.write().set_model(nom) {
+                                        Ok(()) => format!("Modèle actif : {}", config.read().current_model().id()),
+                                        Err(err) => format!("Erreur : {err:#}"),
+                                    },
+                                })
+                            }
                             _ if trimmed == ".mcp" || trimmed.starts_with(".mcp ") => {
                                 let args = trimmed.strip_prefix(".mcp").map(str::trim).filter(|v| !v.is_empty());
                                 Some(match crate::mcp::texte_commande(args) {
