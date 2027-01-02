@@ -606,11 +606,13 @@ async fn ask_avec_progres(
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 
+    let _tour_guard = TourEnCoursGuard;
     let mut files = vec![];
     let cwd = std::env::current_dir()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "?".into());
     for tour in 1..=TOURS_OUTILS_MAX {
+        TOUR_EN_COURS.store(tour, std::sync::atomic::Ordering::Relaxed);
         emettre(
             &mut files,
             &progres,
@@ -771,6 +773,18 @@ fn ligne_outil(result: &crate::function::ToolResult) -> String {
 
 /// Nombre maximal de tours d’outils par demande avant une pause propre.
 const TOURS_OUTILS_MAX: usize = 40;
+
+/// Tour d’outils en cours (0 hors demande), affiché dans la barre d’état du TUI.
+static TOUR_EN_COURS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Remet le tour en cours à zéro à la fin de la demande, même en cas d’erreur.
+struct TourEnCoursGuard;
+
+impl Drop for TourEnCoursGuard {
+    fn drop(&mut self) {
+        TOUR_EN_COURS.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 fn tools_help(config: &GlobalConfig) -> String {
     let cfg = config.read();

@@ -601,6 +601,12 @@ fn render(
         Some(v) => format!("{v:.1} tok/s (estimé)"),
         None => "— tok/s".to_string(),
     };
+    let tour = super::TOUR_EN_COURS.load(std::sync::atomic::Ordering::Relaxed);
+    let debit = if tour > 0 {
+        format!("{debit}  ·  tour {tour}/40")
+    } else {
+        debit
+    };
     let modele = config.read().current_model().id();
     let zone_infos = Rect {
         x: (saisie_x + 2) as u16,
