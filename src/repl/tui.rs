@@ -648,6 +648,7 @@ pub async fn run_tui(
                     terminal::disable_raw_mode()?;
                     abort_signal.reset();
                     let input_obj = Input::from_str(config, &line, None);
+                    let streamed = input_obj.stream();
                     let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<Progres>();
                     crate::utils::SPINNER_MUET.store(true, std::sync::atomic::Ordering::Relaxed);
                     let mut live: Option<String> = None;
@@ -675,6 +676,7 @@ pub async fn run_tui(
                         appliquer_progres(&mut history, &mut live, suite);
                     }
                     match result {
+                        Ok(_) if streamed => {}
                         Ok(_) => {
                             if let Some(last) = config.read().last_message.clone() {
                                 let reponse = crate::utils::strip_think_tag(&last.output);

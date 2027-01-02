@@ -481,13 +481,14 @@ pub enum Progres {
     Partiel(String),
 }
 
-/// Streaming pour le TUI : le raisonnement `<think>` est envoyé au fil de l’eau ; la réponse
-/// finale reste affichée à la fin du tour.
+type Canal = tokio::sync::mpsc::UnboundedSender<Progres>;
+
+/// Streaming pour le TUI : raisonnement et réponse arrivent au fil de la génération.
 pub async fn call_chat_completions_live(
     input: &Input,
     client: &dyn Client,
     abort_signal: AbortSignal,
-    progres: tokio::sync::mpsc::UnboundedSender<Progres>,
+    progres: Canal,
 ) -> Result<(String, Vec<ToolResult>)> {
     let (tx, mut rx) = unbounded_channel();
     let mut handler = SseHandler::new(tx, abort_signal.clone());
@@ -498,25 +499,13 @@ pub async fn call_chat_completions_live(
         (ret, aborted, handler.take())
     };
     let transmission = async {
-        let mut tampon = String::new();
-        let mut reflexion = Reflexion::default();
+        let mut flux = FluxDirect::default();
         while let Some(evt) = rx.recv().await {
             if let SseEvent::Text(texte) = evt {
-                for morceau in texte.split_inclusive('\n') {
-                    tampon.push_str(morceau);
-                    if tampon.ends_with('\n') {
-                        let ligne = tampon.trim_end_matches('\n').to_string();
-                        tampon.clear();
-                        reflexion.ligne(&ligne, &progres);
-                    } else if reflexion.en_bloc || tampon.contains("<think>") {
-                        reflexion.partiel(&tampon, &progres);
-                    }
-                }
+                flux.recevoir(&texte, &progres);
             }
         }
-        if !tampon.is_empty() {
-            reflexion.ligne(&tampon, &progres);
-        }
+        flux.terminer(&progres);
     };
 
     let ((ret, aborted, (text, tool_calls)), _) = tokio::join!(envoi, transmission);
@@ -527,50 +516,142 @@ pub async fn call_chat_completions_live(
     Ok((text, eval_tool_calls(client.global_config(), tool_calls)?))
 }
 
-fn nettoyer_reflexion(texte: &str) -> String {
-    texte.replace("<think>", "").replace("</think>", "").trim().to_string()
-}
+const BALISE_RAISONNEMENT: &str = "<think>";
+const BALISE_FIN_RAISONNEMENT: &str = "</think>";
 
-/// Suivi du bloc `<think>` pendant le streaming : en-tête une seule fois, puis lignes encadrées.
+/// Mise en forme en direct du flux : raisonnement encadré, réponse ligne à ligne, code encadré.
 #[derive(Default)]
-struct Reflexion {
-    en_bloc: bool,
-    annoncee: bool,
+struct FluxDirect {
+    attente: String,
+    ligne: String,
+    en_raisonnement: bool,
+    raisonnement_annonce: bool,
+    reponse_commencee: bool,
+    en_code: bool,
 }
 
-impl Reflexion {
-    fn annoncer(&mut self, progres: &tokio::sync::mpsc::UnboundedSender<Progres>) {
-        if !self.annoncee {
-            self.annoncee = true;
-            let _ = progres.send(Progres::Ligne("🧠 Raisonnement".to_string()));
+impl FluxDirect {
+    fn recevoir(&mut self, texte: &str, canal: &Canal) {
+        self.attente.push_str(texte);
+        loop {
+            let balise = if self.en_raisonnement {
+                BALISE_FIN_RAISONNEMENT
+            } else {
+                BALISE_RAISONNEMENT
+            };
+            if let Some(pos) = self.attente.find(balise) {
+                let avant: String = self.attente.drain(..pos).collect();
+                self.traiter(&avant, canal);
+                self.attente.drain(..balise.len());
+                self.terminer_ligne(canal);
+                self.en_raisonnement = !self.en_raisonnement;
+                continue;
+            }
+            // Garder la fin du texte si elle peut être le début d'une balise coupée.
+            let coupure = self
+                .attente
+                .rfind('<')
+                .filter(|&i| balise.starts_with(&self.attente[i..]))
+                .unwrap_or(self.attente.len());
+            let avant: String = self.attente.drain(..coupure).collect();
+            self.traiter(&avant, canal);
+            break;
         }
     }
 
-    fn ligne(&mut self, ligne: &str, progres: &tokio::sync::mpsc::UnboundedSender<Progres>) {
-        let debut = ligne.contains("<think>");
-        let fin = ligne.contains("</think>");
-        let dans_bloc = self.en_bloc || debut;
-        if debut {
-            self.annoncer(progres);
-            self.en_bloc = true;
+    fn terminer(&mut self, canal: &Canal) {
+        let reste: String = std::mem::take(&mut self.attente);
+        self.traiter(&reste, canal);
+        self.terminer_ligne(canal);
+    }
+
+    fn traiter(&mut self, morceau: &str, canal: &Canal) {
+        for segment in morceau.split_inclusive('\n') {
+            self.ligne.push_str(segment);
+            if self.ligne.ends_with('\n') {
+                let complete = self.ligne.trim_end_matches('\n').to_string();
+                self.ligne.clear();
+                self.emettre_ligne(&complete, canal);
+            }
         }
-        if fin {
-            self.en_bloc = false;
-        }
-        let propre = nettoyer_reflexion(ligne);
-        if dans_bloc && !propre.is_empty() {
-            let _ = progres.send(Progres::Ligne(format!("▏ {propre}")));
+        self.emettre_partiel(canal);
+    }
+
+    fn terminer_ligne(&mut self, canal: &Canal) {
+        if !self.ligne.is_empty() {
+            let complete = std::mem::take(&mut self.ligne);
+            self.emettre_ligne(&complete, canal);
         }
     }
 
-    fn partiel(&mut self, tampon: &str, progres: &tokio::sync::mpsc::UnboundedSender<Progres>) {
-        if tampon.contains("<think>") {
-            self.annoncer(progres);
+    fn annoncer_raisonnement(&mut self, canal: &Canal) {
+        if !self.raisonnement_annonce {
+            self.raisonnement_annonce = true;
+            let _ = canal.send(Progres::Ligne("🧠 Raisonnement".to_string()));
         }
-        let partiel = nettoyer_reflexion(tampon);
-        if !partiel.is_empty() {
-            let _ = progres.send(Progres::Partiel(format!("▏ {partiel}")));
+    }
+
+    fn prefixer(&mut self, texte: &str) -> String {
+        let prefixe = if self.reponse_commencee { "" } else { "aichat> " };
+        self.reponse_commencee = true;
+        format!("{prefixe}{texte}")
+    }
+
+    fn emettre_ligne(&mut self, ligne: &str, canal: &Canal) {
+        if self.en_raisonnement {
+            self.annoncer_raisonnement(canal);
+            if !ligne.trim().is_empty() {
+                let _ = canal.send(Progres::Ligne(format!("▏ {ligne}")));
+            }
+            return;
         }
+        if ligne.trim_start().starts_with("```") {
+            let texte = if self.en_code {
+                self.en_code = false;
+                "└".to_string()
+            } else {
+                self.en_code = true;
+                let langue = ligne.trim().trim_start_matches('`').trim();
+                if langue.is_empty() {
+                    "┌ code".to_string()
+                } else {
+                    format!("┌ code {langue}")
+                }
+            };
+            let texte = self.prefixer(&texte);
+            let _ = canal.send(Progres::Ligne(texte));
+            return;
+        }
+        if !self.reponse_commencee && ligne.trim().is_empty() {
+            return;
+        }
+        let corps = if self.en_code {
+            format!("│ {ligne}")
+        } else {
+            ligne.to_string()
+        };
+        let texte = self.prefixer(&corps);
+        let _ = canal.send(Progres::Ligne(texte));
+    }
+
+    fn emettre_partiel(&self, canal: &Canal) {
+        if self.ligne.is_empty() {
+            return;
+        }
+        if self.en_raisonnement {
+            let _ = canal.send(Progres::Partiel(format!("▏ {}", self.ligne)));
+            return;
+        }
+        if !self.reponse_commencee && self.ligne.trim().is_empty() {
+            return;
+        }
+        let corps = if self.en_code {
+            format!("│ {}", self.ligne)
+        } else {
+            self.ligne.clone()
+        };
+        let prefixe = if self.reponse_commencee { "" } else { "aichat> " };
+        let _ = canal.send(Progres::Partiel(format!("{prefixe}{corps}")));
     }
 }
 
@@ -779,31 +860,68 @@ fn prompt_input_string(
 mod tests_reflexion {
     use super::*;
 
-    #[test]
-    fn reasoning_lines_are_sent_only_inside_think_block() {
+    fn recevoir_tout(morceaux: &[&str]) -> Vec<Progres> {
         let (tx, mut rx) = unbounded_channel();
-        let mut reflexion = Reflexion::default();
-        reflexion.ligne("<think>", &tx);
-        reflexion.ligne("Je lis le fichier", &tx);
-        reflexion.ligne("</think>", &tx);
-        reflexion.ligne("Réponse finale", &tx);
+        let mut flux = FluxDirect::default();
+        for morceau in morceaux {
+            flux.recevoir(morceau, &tx);
+        }
+        flux.terminer(&tx);
         drop(tx);
         let mut recus = vec![];
         while let Ok(evt) = rx.try_recv() {
-            if let Progres::Ligne(ligne) = evt {
-                recus.push(ligne);
-            }
+            recus.push(evt);
         }
-        assert_eq!(
-            recus,
-            vec!["🧠 Raisonnement".to_string(), "▏ Je lis le fichier".to_string()]
-        );
-        assert!(!reflexion.en_bloc);
+        recus
+    }
+
+    fn lignes(recus: &[Progres]) -> Vec<String> {
+        recus
+            .iter()
+            .filter_map(|evt| match evt {
+                Progres::Ligne(ligne) => Some(ligne.clone()),
+                Progres::Partiel(_) => None,
+            })
+            .collect()
     }
 
     #[test]
-    fn partial_reasoning_strips_tags() {
-        assert_eq!(nettoyer_reflexion("<think>Je cherche"), "Je cherche");
-        assert_eq!(nettoyer_reflexion("fin</think>"), "fin");
+    fn reasoning_then_answer_are_framed() {
+        let recus = recevoir_tout(&[
+            "<think>\nJe lis",
+            " le fichier\n</think>\n\nVoici",
+            " la réponse\n",
+        ]);
+        assert_eq!(
+            lignes(&recus),
+            vec!["🧠 Raisonnement", "▏ Je lis le fichier", "aichat> Voici la réponse"]
+        );
+    }
+
+    #[test]
+    fn tags_split_across_chunks_are_recognised() {
+        let recus = recevoir_tout(&["<thi", "nk>Pense\n</th", "ink>Ok\n"]);
+        assert_eq!(
+            lignes(&recus),
+            vec!["🧠 Raisonnement", "▏ Pense", "aichat> Ok"]
+        );
+    }
+
+    #[test]
+    fn answer_code_blocks_are_framed() {
+        let recus = recevoir_tout(&["Voici :\n```rust\nfn main() {}\n```\nFin\n"]);
+        assert_eq!(
+            lignes(&recus),
+            vec!["aichat> Voici :", "┌ code rust", "│ fn main() {}", "└", "Fin"]
+        );
+    }
+
+    #[test]
+    fn answer_is_sent_before_the_line_ends() {
+        let recus = recevoir_tout(&["Bonj", "our\n"]);
+        assert!(recus
+            .iter()
+            .any(|evt| matches!(evt, Progres::Partiel(p) if p == "aichat> Bonj")));
+        assert_eq!(lignes(&recus), vec!["aichat> Bonjour"]);
     }
 }
