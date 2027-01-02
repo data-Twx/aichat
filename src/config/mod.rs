@@ -41,7 +41,6 @@ use std::{
 use syntect::highlighting::ThemeSet;
 use terminal_colorsaurus::{color_scheme, ColorScheme, QueryOptions};
 
-pub const TEMP_ROLE_NAME: &str = "%%";
 pub const TEMP_RAG_NAME: &str = "temp";
 pub const TEMP_SESSION_NAME: &str = "temp";
 
@@ -90,9 +89,6 @@ __CONTEXT__
 <user_query>
 __INPUT__
 </user_query>"#;
-
-const LEFT_PROMPT: &str = "{color.green}{?session {?agent {agent}>}{session}{?role /}}{!session {?agent {agent}>}}{role}{?rag @{rag}}{color.cyan}{?session )}{!session >}{color.reset} ";
-const RIGHT_PROMPT: &str = "{color.purple}{?session {?consume_tokens {consume_tokens}({consume_percent}%)}{!consume_tokens {consume_tokens}}}{color.reset}";
 
 static EDITOR: OnceLock<Option<String>> = OnceLock::new();
 
@@ -897,12 +893,6 @@ impl Config {
         Ok(())
     }
 
-    pub fn use_prompt(&mut self, prompt: &str) -> Result<()> {
-        let mut role = Role::new(TEMP_ROLE_NAME, prompt);
-        role.set_model(self.current_model().clone());
-        self.use_role_obj(role)
-    }
-
     pub fn use_role(&mut self, name: &str) -> Result<()> {
         let role = self.retrieve_role(name)?;
         self.use_role_obj(role)
@@ -1097,15 +1087,6 @@ impl Config {
         }
     }
 
-    pub fn select_role(&mut self) -> Result<()> {
-        let names = Self::list_roles(true);
-        if names.is_empty() {
-            bail!("Aucun rôle disponible");
-        }
-        let name = Select::new("Choisissez un rôle :", names).prompt()?;
-        self.use_role(&name)
-    }
-
     pub fn use_role_obj(&mut self, role: Role) -> Result<()> {
         if self.agent.is_some() {
             bail!("Impossible d’effectuer cette opération car un agent est actif")
@@ -1115,31 +1096,6 @@ impl Config {
             session.set_role(role);
         } else {
             self.role = Some(role);
-        }
-        Ok(())
-    }
-
-    pub fn role_info(&self) -> Result<String> {
-        if let Some(session) = &self.session {
-            if session.role_name().is_some() {
-                let role = session.to_role();
-                Ok(role.export())
-            } else {
-                bail!("Aucun rôle de session")
-            }
-        } else if let Some(role) = &self.role {
-            Ok(role.export())
-        } else {
-            bail!("Aucun rôle")
-        }
-    }
-
-    pub fn exit_role(&mut self) -> Result<()> {
-        if let Some(session) = self.session.as_mut() {
-            session.guard_empty()?;
-            session.clear_role();
-        } else if self.role.is_some() {
-            self.role = None;
         }
         Ok(())
     }
@@ -1174,88 +1130,6 @@ impl Config {
             }
         }
         Ok(role)
-    }
-
-    pub fn new_role(&mut self, name: &str) -> Result<()> {
-        if self.macro_flag {
-            bail!("Aucun rôle");
-        }
-        let ans = Confirm::new("Créer un nouveau rôle ?")
-            .with_default(true)
-            .prompt()?;
-        if ans {
-            self.upsert_role(name)?;
-        } else {
-            bail!("Aucun rôle");
-        }
-        Ok(())
-    }
-
-    pub fn edit_role(&mut self) -> Result<()> {
-        let role_name;
-        if let Some(session) = self.session.as_ref() {
-            if let Some(name) = session.role_name().map(|v| v.to_string()) {
-                if session.is_empty() {
-                    role_name = Some(name);
-                } else {
-                    bail!("Impossible d’effectuer cette opération dans une session non vide")
-                }
-            } else {
-                bail!("Aucun rôle")
-            }
-        } else {
-            role_name = self.role.as_ref().map(|v| v.name().to_string());
-        }
-        let name = role_name.ok_or_else(|| anyhow!("Aucun rôle"))?;
-        self.upsert_role(&name)?;
-        self.use_role(&name)
-    }
-
-    pub fn upsert_role(&mut self, name: &str) -> Result<()> {
-        let role_path = Self::role_file(name);
-        ensure_parent_exists(&role_path)?;
-        let editor = self.editor()?;
-        self.perm_guard_write(&role_path)?;
-        edit_file(&editor, &role_path)?;
-        if self.working_mode.is_repl() {
-            println!("✓ Rôle enregistré dans '{}'.", role_path.display());
-        }
-        Ok(())
-    }
-
-    pub fn save_role(&mut self, name: Option<&str>) -> Result<()> {
-        let mut role_name = match &self.role {
-            Some(role) => {
-                if role.has_args() {
-                    bail!("Impossible d’enregistrer un rôle avec arguments (nom contenant '#')")
-                }
-                match name {
-                    Some(v) => v.to_string(),
-                    None => role.name().to_string(),
-                }
-            }
-            None => bail!("Aucun rôle"),
-        };
-        if role_name == TEMP_ROLE_NAME {
-            role_name = Text::new("Nom du rôle :")
-                .with_validator(|input: &str| {
-                    let input = input.trim();
-                    if input.is_empty() {
-                        Ok(Validation::Invalid("Ce nom est obligatoire".into()))
-                    } else if input == TEMP_ROLE_NAME {
-                        Ok(Validation::Invalid("Ce nom est réservé".into()))
-                    } else {
-                        Ok(Validation::Valid)
-                    }
-                })
-                .prompt()?;
-        }
-        let role_path = Self::role_file(&role_name);
-        if let Some(role) = self.role.as_mut() {
-            role.save(&role_name, &role_path, self.working_mode.is_repl())?;
-        }
-
-        Ok(())
     }
 
     pub fn all_roles() -> Vec<Role> {
@@ -1294,11 +1168,6 @@ impl Config {
         let mut names: Vec<_> = names.into_iter().collect();
         names.sort_unstable();
         names
-    }
-
-    pub fn has_role(name: &str) -> bool {
-        let names = Self::list_roles(true);
-        names.contains(&name.to_string())
     }
 
     pub fn use_session(&mut self, session_name: Option<&str>) -> Result<()> {
@@ -2245,18 +2114,6 @@ impl Config {
         Ok(RenderOptions::new(theme, wrap, self.wrap_code, truecolor))
     }
 
-    pub fn render_prompt_left(&self) -> String {
-        let variables = self.generate_prompt_context();
-        let left_prompt = self.left_prompt.as_deref().unwrap_or(LEFT_PROMPT);
-        render_prompt(left_prompt, &variables)
-    }
-
-    pub fn render_prompt_right(&self) -> String {
-        let variables = self.generate_prompt_context();
-        let right_prompt = self.right_prompt.as_deref().unwrap_or(RIGHT_PROMPT);
-        render_prompt(right_prompt, &variables)
-    }
-
     pub fn print_markdown(&self, text: &str) -> Result<()> {
         if *IS_STDOUT_TERMINAL {
             let render_options = self.render_options()?;
@@ -2266,89 +2123,6 @@ impl Config {
             println!("{text}");
         }
         Ok(())
-    }
-
-    fn generate_prompt_context(&self) -> HashMap<&str, String> {
-        let mut output = HashMap::new();
-        let role = self.extract_role();
-        output.insert("model", role.model().id());
-        output.insert("client_name", role.model().client_name().to_string());
-        output.insert("model_name", role.model().name().to_string());
-        output.insert(
-            "max_input_tokens",
-            role.model()
-                .max_input_tokens()
-                .unwrap_or_default()
-                .to_string(),
-        );
-        if let Some(temperature) = role.temperature() {
-            if temperature != 0.0 {
-                output.insert("temperature", temperature.to_string());
-            }
-        }
-        if let Some(top_p) = role.top_p() {
-            if top_p != 0.0 {
-                output.insert("top_p", top_p.to_string());
-            }
-        }
-        if self.dry_run {
-            output.insert("dry_run", "true".to_string());
-        }
-        if self.stream {
-            output.insert("stream", "true".to_string());
-        }
-        if self.save {
-            output.insert("save", "true".to_string());
-        }
-        if let Some(wrap) = &self.wrap {
-            if wrap != "no" {
-                output.insert("wrap", wrap.clone());
-            }
-        }
-        if !role.is_derived() {
-            output.insert("role", role.name().to_string());
-        }
-        if let Some(session) = &self.session {
-            output.insert("session", session.name().to_string());
-            if let Some(autoname) = session.autoname() {
-                output.insert("session_autoname", autoname.to_string());
-            }
-            output.insert("dirty", session.dirty().to_string());
-            let (tokens, percent) = session.tokens_usage();
-            output.insert("consume_tokens", tokens.to_string());
-            output.insert("consume_percent", percent.to_string());
-            output.insert("user_messages_len", session.user_messages_len().to_string());
-        }
-        if let Some(rag) = &self.rag {
-            output.insert("rag", rag.name().to_string());
-        }
-        if let Some(agent) = &self.agent {
-            output.insert("agent", agent.name().to_string());
-        }
-
-        if self.highlight {
-            output.insert("color.reset", "\u{1b}[0m".to_string());
-            output.insert("color.black", "\u{1b}[30m".to_string());
-            output.insert("color.dark_gray", "\u{1b}[90m".to_string());
-            output.insert("color.red", "\u{1b}[31m".to_string());
-            output.insert("color.light_red", "\u{1b}[91m".to_string());
-            output.insert("color.green", "\u{1b}[32m".to_string());
-            output.insert("color.light_green", "\u{1b}[92m".to_string());
-            output.insert("color.yellow", "\u{1b}[33m".to_string());
-            output.insert("color.light_yellow", "\u{1b}[93m".to_string());
-            output.insert("color.blue", "\u{1b}[34m".to_string());
-            output.insert("color.light_blue", "\u{1b}[94m".to_string());
-            output.insert("color.purple", "\u{1b}[35m".to_string());
-            output.insert("color.light_purple", "\u{1b}[95m".to_string());
-            output.insert("color.magenta", "\u{1b}[35m".to_string());
-            output.insert("color.light_magenta", "\u{1b}[95m".to_string());
-            output.insert("color.cyan", "\u{1b}[36m".to_string());
-            output.insert("color.light_cyan", "\u{1b}[96m".to_string());
-            output.insert("color.white", "\u{1b}[37m".to_string());
-            output.insert("color.light_gray", "\u{1b}[97m".to_string());
-        }
-
-        output
     }
 
     pub fn before_chat_completion(&mut self, input: &Input) -> Result<()> {

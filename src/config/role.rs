@@ -110,10 +110,6 @@ impl Role {
             .collect()
     }
 
-    pub fn has_args(&self) -> bool {
-        self.name.contains('#')
-    }
-
     pub fn export(&self) -> String {
         let mut metadata = vec![];
         if let Some(model) = self.model_id() {
@@ -135,29 +131,6 @@ impl Role {
         } else {
             format!("---\n{}\n---\n\n{}\n", metadata.join("\n"), self.prompt)
         }
-    }
-
-    pub fn save(&mut self, role_name: &str, role_path: &Path, is_repl: bool) -> Result<()> {
-        ensure_parent_exists(role_path)?;
-
-        let content = self.export();
-        std::fs::write(role_path, content).with_context(|| {
-            format!(
-                "Échec de l’écriture du rôle {} dans {}",
-                self.name,
-                role_path.display()
-            )
-        })?;
-
-        if is_repl {
-            println!("✓ Rôle enregistré dans '{}'.", role_path.display());
-        }
-
-        if role_name != self.name {
-            self.name = role_name.to_string();
-        }
-
-        Ok(())
     }
 
     pub fn sync<T: RoleLike>(&mut self, role_like: &T) {

@@ -133,10 +133,6 @@ impl Session {
         self.role_name.as_deref()
     }
 
-    pub fn dirty(&self) -> bool {
-        self.dirty
-    }
-
     pub fn save_session(&self) -> Option<bool> {
         self.save_session
     }
@@ -151,10 +147,6 @@ impl Session {
 
     pub fn has_user_messages(&self) -> bool {
         self.messages.iter().any(|v| v.role.is_user())
-    }
-
-    pub fn user_messages_len(&self) -> usize {
-        self.messages.iter().filter(|v| v.role.is_user()).count()
     }
 
     pub fn export(&self) -> Result<String> {
@@ -305,11 +297,6 @@ impl Session {
         self.agent_instructions = consigne.to_string();
         self.dirty = true;
         self.update_tokens();
-    }
-
-    pub fn clear_role(&mut self) {
-        self.role_name = None;
-        self.role_prompt.clear();
     }
 
     pub fn sync_agent(&mut self, agent: &Agent) {
