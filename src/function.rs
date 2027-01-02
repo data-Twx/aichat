@@ -510,7 +510,11 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
             }
             fs::write(path, content)
                 .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
-            Ok(json!({"path": path, "written": content.len()}))
+            let mut sortie = json!({"path": path, "written": content.len()});
+            if let Some(verification) = crate::check::lancer() {
+                sortie["verification"] = json!(verification);
+            }
+            Ok(sortie)
         }
         "fs_edit" => {
             let path = arg_str(args, "path", name)?;
@@ -537,7 +541,11 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
             let updated = content.replace(old, new);
             fs::write(path, &updated)
                 .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
-            Ok(json!({"path": path, "replacements": count}))
+            let mut sortie = json!({"path": path, "replacements": count});
+            if let Some(verification) = crate::check::lancer() {
+                sortie["verification"] = json!(verification);
+            }
+            Ok(sortie)
         }
         "fs_list" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");

@@ -26,7 +26,7 @@ const CODEFILE_PROMPT: &str = "Tu es un générateur de fichiers de code. À par
 d’abord une ligne « FILE: <chemin relatif du fichier> », puis un seul bloc de code Markdown contenant tout le contenu du fichier. \
 Répète ce motif pour chaque fichier. Aucun texte avant ni après, aucun commentaire d’explication hors du code.";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 40]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
         ReplCommand::new(".models", "Lister les modèles disponibles (● = actif)", AssertState::pass()),
@@ -174,6 +174,7 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 40]> = LazyLock::new(|| {
         ),
         ReplCommand::new(".todo", "Afficher la liste de tâches de l’agent", AssertState::pass()),
         ReplCommand::new(".diff", "Afficher les modifications du dépôt Git courant", AssertState::pass()),
+        ReplCommand::new(".check", "Vérifier après chaque écriture : .check <commande> | off", AssertState::pass()),
         ReplCommand::new(
             ".undo",
             "Annuler la dernière écriture de fichier de l’agent (dépôt Git)",
@@ -257,6 +258,7 @@ pub async fn run_repl_command(
             ".undo" => println!("{}", crate::snapshot::annuler_confirme()),
             ".todo" => println!("{}", crate::todo::texte()),
             ".diff" => println!("{}", crate::snapshot::diff_depot()),
+            ".check" => println!("{}", crate::check::texte_commande(args)),
             ".perm" => match args {
                 None => println!("{}", config.read().perm_info()),
                 Some(value) => {
@@ -662,6 +664,11 @@ async fn ask_avec_progres(
                         .map(|resume| format!(" ({resume})"))
                         .unwrap_or_default();
                     emettre(&mut files, &progres, format!("✓ Fichier modifié : {path}{resume}"));
+                    if let Some(verification) = result.output.get("verification").and_then(|v| v.as_str()) {
+                        for ligne in verification.lines() {
+                            emettre(&mut files, &progres, format!("  {ligne}"));
+                        }
+                    }
                 }
             }
         }

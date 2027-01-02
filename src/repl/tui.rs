@@ -1050,6 +1050,10 @@ pub async fn run_tui(
                             ".undo" => Some(crate::snapshot::annuler_confirme()),
                             ".todo" => Some(crate::todo::texte()),
                             ".diff" => Some(crate::snapshot::diff_depot()),
+                            _ if trimmed == ".check" || trimmed.starts_with(".check ") => {
+                                let args = trimmed.strip_prefix(".check").map(str::trim).filter(|v| !v.is_empty());
+                                Some(crate::check::texte_commande(args))
+                            }
                             ".copy" => Some(copier_derniere_reponse(config)),
                             ".info" => config.read().sysinfo().ok(),
                             ".info session" => config.read().session_info().ok(),

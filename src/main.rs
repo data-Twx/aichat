@@ -7,6 +7,7 @@ mod rag;
 mod render;
 mod repl;
 mod serve;
+mod check;
 mod snapshot;
 mod todo;
 #[macro_use]
