@@ -51,7 +51,7 @@ impl Agent {
     ) -> Result<Self> {
         let functions_dir = Config::agent_functions_dir(name);
         let definition_file_path = functions_dir.join("index.yaml");
-        if !definition_file_path.exists() {
+        if !definition_file_path.exists() && !is_builtin_agent(name) {
             bail!("Agent inconnu `{name}`");
         }
         let functions_file_path = functions_dir.join("functions.json");
@@ -59,10 +59,18 @@ impl Agent {
         let config_path = Config::agent_config_file(name);
         let mut agent_config = if config_path.exists() {
             AgentConfig::load(&config_path)?
+        } else if let Some(cfg_yaml) = builtin_agent_config_yaml(name) {
+            serde_yaml::from_str(cfg_yaml)?
         } else {
             AgentConfig::new(&config.read())
         };
-        let mut definition = AgentDefinition::load(&definition_file_path)?;
+        // Pour les agents intégrés (code, plan, analyst), utiliser la définition à jour compilée
+        // dans le binaire sans écraser les fichiers utilisateur de ~/.config/aichat/.
+        let mut definition = if let Some(index_yaml) = builtin_agent_index_yaml(name) {
+            serde_yaml::from_str(index_yaml)?
+        } else {
+            AgentDefinition::load(&definition_file_path)?
+        };
         let functions = if functions_file_path.exists() {
             Functions::init(&functions_file_path)?
         } else {
@@ -628,6 +636,20 @@ pub fn install_builtin_agents() -> Result<()> {
 
 pub fn is_builtin_agent(name: &str) -> bool {
     BUILTIN_AGENTS.iter().any(|(builtin, _, _)| *builtin == name)
+}
+
+fn builtin_agent_index_yaml(name: &str) -> Option<&'static str> {
+    BUILTIN_AGENTS
+        .iter()
+        .find(|(builtin, _, _)| *builtin == name)
+        .map(|(_, index, _)| *index)
+}
+
+fn builtin_agent_config_yaml(name: &str) -> Option<&'static str> {
+    BUILTIN_AGENTS
+        .iter()
+        .find(|(builtin, _, _)| *builtin == name)
+        .map(|(_, _, cfg)| *cfg)
 }
 
 pub fn unregister_agent(name: &str) -> Result<()> {

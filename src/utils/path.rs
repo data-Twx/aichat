@@ -151,6 +151,17 @@ fn parse_glob(path_str: &str) -> Result<(String, Option<Vec<String>>, bool)> {
     }
 }
 
+const DOSSIERS_IGNORES_EXPANSION: &[&str] = &[
+    "target",
+    "node_modules",
+    "__pycache__",
+    "dist",
+    "build",
+    "vendor",
+    "out",
+    "coverage",
+];
+
 #[async_recursion::async_recursion]
 async fn list_files(
     files: &mut IndexSet<String>,
@@ -168,8 +179,19 @@ async fn list_files(
     }
     if entry_path.is_dir() {
         let mut reader = tokio::fs::read_dir(entry_path).await?;
+        let mut entries = vec![];
         while let Some(entry) = reader.next_entry().await? {
-            let path = entry.path();
+            entries.push(entry.path());
+        }
+        entries.sort();
+        for path in entries {
+            let nom = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if nom.starts_with('.') || DOSSIERS_IGNORES_EXPANSION.contains(&nom.as_str()) {
+                continue;
+            }
             if path.is_dir() {
                 if !current_only {
                     list_files(files, &path, suffixes, current_only, bail_non_exist).await?;

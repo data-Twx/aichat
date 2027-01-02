@@ -946,22 +946,11 @@ impl Config {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         let scope = match level {
-            "r--" => "lecture seule, répertoire courant uniquement",
-            "rw-" => "lecture/écriture, répertoire courant uniquement",
+            "r--" => "lecture des projets autorisée (hors secrets système), aucune écriture ni commande",
+            "rw-" => "lecture des projets autorisée, écriture dans le répertoire courant uniquement",
             _ => "accès complet, partout sur le système de fichiers",
         };
         format!("niveau .perm : {level}\nrépertoire courant : {cwd}\nportée : {scope}")
-    }
-
-    fn perm_allowed_roots(&self) -> Vec<PathBuf> {
-        let mut roots = vec![];
-        if let Ok(cwd) = std::env::current_dir() {
-            roots.push(cwd);
-        }
-        if let Some(parent) = Self::config_file().parent() {
-            roots.push(parent.to_path_buf());
-        }
-        roots
     }
 
     pub fn perm_guard_read(&self, path: &Path) -> Result<()> {
@@ -970,17 +959,13 @@ impl Config {
             return Ok(());
         }
         let target = absolutize_path(path);
-        if self
-            .perm_allowed_roots()
-            .iter()
-            .any(|root| path_is_under(&target, root))
-        {
-            return Ok(());
+        if est_chemin_secret_sensible(&target) {
+            bail!(
+                "Accès refusé par .perm ({level}) : '{}' est un emplacement sensible protégé",
+                path.display()
+            );
         }
-        bail!(
-            "Accès refusé par .perm ({level}) : '{}' est hors du répertoire courant",
-            path.display()
-        );
+        Ok(())
     }
 
     pub fn perm_guard_write(&self, path: &Path) -> Result<()> {
@@ -2864,6 +2849,32 @@ fn absolutize_path(path: &Path) -> PathBuf {
 
 fn path_is_under(path: &Path, root: &Path) -> bool {
     absolutize_path(path).starts_with(absolutize_path(root))
+}
+
+/// Bloque en lecture hors `rwx-` les dossiers de clés privées et fichiers système de mots de passe.
+fn est_chemin_secret_sensible(target: &Path) -> bool {
+    let chaine = target.to_string_lossy();
+    if matches!(chaine.as_ref(), "/etc/shadow" | "/etc/gshadow" | "/etc/sudoers") {
+        return true;
+    }
+    for comp in target.components() {
+        let nom = comp.as_os_str().to_string_lossy();
+        if matches!(nom.as_ref(), ".ssh" | ".gnupg" | ".aws") {
+            return true;
+        }
+    }
+    let nom_fichier = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if nom_fichier == ".env" || nom_fichier.starts_with(".env.") {
+        if let Ok(cwd) = std::env::current_dir() {
+            if !path_is_under(target, &cwd) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn complete_bool(value: bool) -> Vec<String> {

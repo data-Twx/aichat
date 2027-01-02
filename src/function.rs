@@ -583,11 +583,11 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
         },
         FunctionDeclaration {
             name: "fs_list".to_string(),
-            description: "Lister les entrées d’un répertoire".to_string(),
+            description: "Lister les fichiers et sous-dossiers d’un répertoire (récursif par défaut, ignore target/.git/node_modules)".to_string(),
             parameters: schema(
                 vec![
                     ("path", "string", "Répertoire à lister (défaut : répertoire courant)"),
-                    ("recursif", "boolean", "Lister aussi les sous-dossiers (défaut : false)"),
+                    ("recursif", "boolean", "Lister aussi tous les sous-dossiers (défaut : true)"),
                 ],
                 &[],
             ),
@@ -667,9 +667,24 @@ fn eval_builtin_tool(
 ) -> Result<Value> {
     match name {
         "fs_read" => {
-            let path = arg_str(args, "path", name)?;
-            config.read().perm_guard_read(Path::new(path))?;
-            let content = fs::read_to_string(path)
+            let path = arg_str(args, "path", name)?.trim();
+            let cible = Path::new(path);
+            config.read().perm_guard_read(cible)?;
+            if cible.is_dir() {
+                let mut entries: Vec<String> = vec![];
+                let mut tronque = false;
+                lister_dossier(cible, "", true, 0, &mut entries, &mut tronque)
+                    .with_context(|| format!("Impossible de lister le répertoire '{path}'"))?;
+                entries.sort();
+                return Ok(json!({
+                    "path": path,
+                    "est_repertoire": true,
+                    "entries": entries,
+                    "tronque": tronque,
+                    "note": format!("'{path}' est un répertoire : voici ses fichiers et sous-dossiers. Appelez fs_read sur chaque fichier à lire.")
+                }));
+            }
+            let content = fs::read_to_string(cible)
                 .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
             let debut = args.get("debut").and_then(|v| v.as_u64());
             let fin = args.get("fin").and_then(|v| v.as_u64());
@@ -1030,9 +1045,10 @@ fn eval_builtin_tool(
             }))
         }
         "fs_list" => {
-            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".").trim();
+            let path = if path.is_empty() { "." } else { path };
             config.read().perm_guard_read(Path::new(path))?;
-            let recursif = args.get("recursif").and_then(|v| v.as_bool()).unwrap_or(false);
+            let recursif = args.get("recursif").and_then(|v| v.as_bool()).unwrap_or(true);
             let mut entries: Vec<String> = vec![];
             let mut tronque = false;
             lister_dossier(Path::new(path), "", recursif, 0, &mut entries, &mut tronque)
@@ -1752,11 +1768,22 @@ mod tests {
         let entrees: Vec<String> = out["entries"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
         assert_eq!(entrees, vec!["src/".to_string()]);
 
-        let call = ToolCall::new("fs_list".into(), json!({"path": chemin, "recursif": true}), None);
+        let call = ToolCall::new("fs_list".into(), json!({"path": chemin}), None);
         let out = call.eval(&cfg).unwrap();
         let entrees: Vec<String> = out["entries"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
         assert!(entrees.contains(&"src/main.rs".to_string()));
         assert!(!entrees.iter().any(|e| e.contains("target")));
+
+        // fs_read sur un répertoire renvoie son arborescence récursive au lieu d'échouer.
+        let dir_read = ToolCall::new("fs_read".into(), json!({"path": chemin}), None)
+            .eval(&cfg)
+            .unwrap();
+        assert_eq!(dir_read["est_repertoire"], true);
+        assert!(dir_read["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str() == Some("src/main.rs")));
 
         let fichier = dir.join("long.txt");
         std::fs::write(&fichier, "a".repeat(LECTURE_MAX_CARACTERES + 5)).unwrap();
@@ -1859,9 +1886,12 @@ mod tests {
         // En lecture seule, même le répertoire courant refuse l’écriture.
         let cfg = test_config("r--");
         assert!(check_tool_perm(&cfg, "fs_write", &args).is_err());
-        // Lecture hors répertoire courant en rw- : refusée.
-        let args = json!({"path": "/etc/fichier.txt"});
-        assert!(check_tool_perm(&cfg, "fs_cat", &args).is_err());
+        // Lecture d’un projet/fichier ordinaire : autorisée en r-- et rw-.
+        let args = json!({"path": "/etc/hostname"});
+        assert!(check_tool_perm(&cfg, "fs_read", &args).is_ok());
+        // Lecture d’un secret sensible (.ssh, /etc/shadow) hors rwx- : refusée.
+        let args_secret = json!({"path": "/home/test/.ssh/id_rsa"});
+        assert!(check_tool_perm(&cfg, "fs_read", &args_secret).is_err());
         // Accès complet : tout est autorisé.
         let cfg = test_config("rwx-");
         let args = json!({"path": "/etc/ecriture-interdite.rs", "content": "x"});

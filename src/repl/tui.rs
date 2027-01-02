@@ -21,7 +21,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Paragraph},
+    widgets::{Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState},
     Frame, Terminal,
 };
 use reedline::Completer;
@@ -339,7 +339,25 @@ fn enrichir_mentions_arobase(config: &GlobalConfig, texte: &str, racine: &Path) 
             continue;
         }
         let cible = racine.join(chemin_rel);
-        if !cible.is_file() || config.read().perm_guard_read(&cible).is_err() {
+        if config.read().perm_guard_read(&cible).is_err() {
+            continue;
+        }
+        if cible.is_dir() {
+            let fichiers = crate::function::lister_fichiers_projet(&cible, 120);
+            if !fichiers.is_empty() {
+                annexes.push(format!(
+                    "--- Répertoire joint : {chemin_str} ({} fichier(s) dans l’arborescence) ---\n{}",
+                    fichiers.len(),
+                    fichiers.join("\n")
+                ));
+                resumes.push(format!(
+                    "📎 joint : répertoire {chemin_str} ({} fichier(s) listés)",
+                    fichiers.len()
+                ));
+            }
+            continue;
+        }
+        if !cible.is_file() {
             continue;
         }
         let Ok(contenu) = std::fs::read_to_string(&cible) else {
@@ -448,6 +466,10 @@ struct Defilement {
     precedent: (usize, usize),
     /// Montrer l’historique à partir de cet élément au prochain dessin (longue sortie de commande).
     depuis: Option<usize>,
+    /// Géométrie de la barre de défilement verticale : `(colonne_x, haut_y, hauteur, max_scroll)`.
+    barre: Option<(u16, u16, u16, usize)>,
+    /// Vrai tant que l’utilisateur maintient le clic gauche sur la barre de défilement.
+    glisse_barre: bool,
 }
 
 impl Defilement {
@@ -462,6 +484,34 @@ impl Defilement {
     fn bas(&mut self) {
         self.lignes = 0;
         self.depuis = None;
+    }
+
+    /// Positionne le défilement selon l’ordonnée `row` cliquée sur la barre verticale.
+    fn positionner_par_souris(&mut self, row: u16) {
+        let Some((_, y, h, max_scroll)) = self.barre else {
+            return;
+        };
+        if max_scroll == 0 || h <= 1 {
+            self.lignes = 0;
+            return;
+        }
+        let piste_haut = y.saturating_add(1);
+        let piste_h = h.saturating_sub(2);
+        if row <= y {
+            self.lignes = max_scroll;
+        } else if row >= y + h - 1 || piste_h == 0 {
+            self.lignes = 0;
+        } else {
+            let rel = row.saturating_sub(piste_haut).min(piste_h.saturating_sub(1)) as usize;
+            let denom = (piste_h.saturating_sub(1)).max(1) as usize;
+            let debut_cible = (rel * max_scroll + denom / 2) / denom;
+            self.lignes = max_scroll.saturating_sub(debut_cible);
+        }
+    }
+
+    fn sur_barre(&self, column: u16, row: u16) -> bool {
+        self.barre
+            .is_some_and(|(bx, by, bh, _)| column == bx && row >= by && row < by.saturating_add(bh))
     }
 
     /// Ajuste la position au contenu et renvoie les bornes `[début, fin[` des lignes visibles.
@@ -629,8 +679,18 @@ fn render(
     .areas(body_area);
 
     // Conversation : la position reste fixe quand du texte arrive plus bas.
-    let chat_width = chat_area.width as usize;
-    let chat_rows = chat_area.height as usize;
+    // La dernière colonne à droite de `chat_area` est réservée à la barre de défilement verticale.
+    let avec_barre = chat_area.width >= 6 && chat_area.height >= 3;
+    let chat_texte_area = if avec_barre {
+        Rect {
+            width: chat_area.width - 1,
+            ..chat_area
+        }
+    } else {
+        chat_area
+    };
+    let chat_width = chat_texte_area.width as usize;
+    let chat_rows = chat_texte_area.height as usize;
     let rendu = presentation::rendre(history, chat_width);
     if let Some(depuis) = defilement.depuis.take() {
         let suite = presentation::rendre(&history[depuis.min(history.len())..], chat_width).len();
@@ -638,10 +698,37 @@ fn render(
         defilement.precedent = (0, 0);
     }
     let (debut, fin) = defilement.cadrer(chat_width, rendu.len(), chat_rows);
-    selection::enregistrer_vue(chat_area, debut, rendu.iter().map(presentation::texte_brut).collect());
+    selection::enregistrer_vue(chat_texte_area, debut, rendu.iter().map(presentation::texte_brut).collect());
     let visibles: Vec<Line> =
         rendu[debut..fin].iter().enumerate().map(|(i, l)| selection::rendre_ligne(debut + i, l)).collect();
-    frame.render_widget(Paragraph::new(visibles), chat_area);
+    frame.render_widget(Paragraph::new(visibles), chat_texte_area);
+
+    if avec_barre {
+        let max_scroll = rendu.len().saturating_sub(chat_rows);
+        let zone_barre = Rect {
+            x: chat_area.x + chat_area.width - 1,
+            y: chat_area.y,
+            width: 1,
+            height: chat_area.height,
+        };
+        defilement.barre = Some((zone_barre.x, zone_barre.y, zone_barre.height, max_scroll));
+        let couleur_pouce = if max_scroll > 0 { teinte } else { Color::DarkGray };
+        let barre = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(Some("▲"))
+            .end_symbol(Some("▼"))
+            .track_symbol(Some("│"))
+            .thumb_symbol("█")
+            .track_style(couleur(Color::DarkGray))
+            .begin_style(couleur(Color::DarkGray))
+            .end_style(couleur(Color::DarkGray))
+            .thumb_style(couleur(couleur_pouce));
+        let mut etat_barre = ScrollbarState::new(max_scroll + 1)
+            .viewport_content_length(chat_rows.max(1))
+            .position(debut);
+        frame.render_stateful_widget(barre, zone_barre, &mut etat_barre);
+    } else {
+        defilement.barre = None;
+    }
 
     if panneau_width > 0 {
         let bord = Block::default().borders(Borders::LEFT).border_style(couleur(Color::DarkGray));
@@ -910,14 +997,32 @@ fn outils_recents(history: &[String]) -> Vec<(String, Style)> {
         .collect()
 }
 
-/// Molette et sélection de texte ; renvoie un message à afficher, s’il y en a un.
+/// Molette, barre de défilement et sélection de texte ; renvoie un message à afficher, s’il y en a un.
 fn traiter_souris(souris: MouseEvent, defilement: &mut Defilement) -> Option<String> {
     match souris.kind {
         MouseEventKind::ScrollUp => defilement.monter(3),
         MouseEventKind::ScrollDown => defilement.descendre(3),
-        MouseEventKind::Down(MouseButton::Left) => selection::debut(souris.column, souris.row),
-        MouseEventKind::Drag(MouseButton::Left) => selection::glisser(souris.column, souris.row),
+        MouseEventKind::Down(MouseButton::Left) => {
+            if defilement.sur_barre(souris.column, souris.row) {
+                defilement.glisse_barre = true;
+                defilement.positionner_par_souris(souris.row);
+            } else {
+                defilement.glisse_barre = false;
+                selection::debut(souris.column, souris.row);
+            }
+        }
+        MouseEventKind::Drag(MouseButton::Left) => {
+            if defilement.glisse_barre {
+                defilement.positionner_par_souris(souris.row);
+            } else {
+                selection::glisser(souris.column, souris.row);
+            }
+        }
         MouseEventKind::Up(MouseButton::Left) => {
+            if defilement.glisse_barre {
+                defilement.glisse_barre = false;
+                return None;
+            }
             let texte = selection::terminer()?;
             return Some(match crate::utils::set_text(&texte) {
                 Ok(()) => format!("✓ {} caractères copiés", texte.chars().count()),
@@ -1142,6 +1247,7 @@ pub async fn run_tui(
     let mut menu_sel: usize = 0;
     let mut last_input = String::new();
     let mut menu_closed_for: Option<String> = None;
+    let mut fichiers_attente: Vec<String> = vec![];
 
     let result: Result<()> = async {
         loop {
@@ -1334,9 +1440,56 @@ pub async fn run_tui(
                         }
                         continue;
                     }
+                    let mut chemins_pour_envoi: Vec<String> = vec![];
+                    let mut texte_demande = line.clone();
                     if line.trim_start().starts_with('.') {
+                        let trimmed = line.trim();
+                        if trimmed == ".file" || trimmed.starts_with(".file ") {
+                            let arg = trimmed.strip_prefix(".file").map(str::trim).unwrap_or("");
+                            if arg.is_empty() {
+                                let attente = if fichiers_attente.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("\nEn attente pour votre prochaine demande : {}", fichiers_attente.join(" "))
+                                };
+                                history.push(format!(
+                                    "Utilisation : .file <fichier|dossier>... [-- <votre demande>]\n  • .file src              joint le dossier src pour la prochaine demande\n  • .file src -- explique  joint et envoie aussitôt\n  • .file clear            retire les fichiers en attente{attente}"
+                                ));
+                                continue;
+                            }
+                            if matches!(arg, "clear" | "vider") {
+                                fichiers_attente.clear();
+                                history.push("✓ Fichiers joints en attente retirés.".into());
+                                continue;
+                            }
+                            let (chemins, question) = super::split_args_text(arg, cfg!(windows));
+                            if chemins.is_empty() {
+                                history.push("Erreur : indiquez au moins un fichier ou répertoire après .file".into());
+                                continue;
+                            }
+                            if question.trim().is_empty() {
+                                match crate::utils::expand_glob_paths(&chemins, true).await {
+                                    Ok(resolus) => {
+                                        let nb = resolus.len();
+                                        fichiers_attente.extend(chemins.clone());
+                                        history.push(format!(
+                                            "📎 {nb} fichier(s) joint(s) depuis « {} » — tapez votre demande puis Entrée (.file clear pour retirer).",
+                                            chemins.join(" ")
+                                        ));
+                                    }
+                                    Err(err) => history.push(format!("Erreur : {err:#}")),
+                                }
+                                continue;
+                            }
+                            // `.file <chemins> -- <question>` : envoi direct dans le TUI sans quitter l'écran !
+                            chemins_pour_envoi = std::mem::take(&mut fichiers_attente);
+                            chemins_pour_envoi.extend(chemins);
+                            texte_demande = question.to_string();
+                        }
+                    }
+                    if chemins_pour_envoi.is_empty() && line.trim_start().starts_with('.') {
                         // Commande REPL : .help/.perm/.info s’affichent dans l’historique du TUI,
-                        // les autres (sélecteurs, .model…) s’exécutent hors plein écran.
+                        // les autres (sélecteurs…) s’exécutent hors plein écran.
                         let trimmed = line.trim();
                         let captured: Option<String> = match trimmed {
                             ".tui" => {
@@ -1439,9 +1592,27 @@ pub async fn run_tui(
                     abort_signal.reset();
                     crate::function::reinitialiser_interruption();
                     let dossier_courant = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                    let (texte_envoye, joints) = enrichir_mentions_arobase(config, &line, &dossier_courant);
+                    let (texte_envoye, joints) =
+                        enrichir_mentions_arobase(config, &texte_demande, &dossier_courant);
                     history.extend(joints);
-                    let input_obj = Input::from_str(config, &texte_envoye, None);
+                    if chemins_pour_envoi.is_empty() && !fichiers_attente.is_empty() {
+                        chemins_pour_envoi = std::mem::take(&mut fichiers_attente);
+                    }
+                    let input_obj = if chemins_pour_envoi.is_empty() {
+                        Input::from_str(config, &texte_envoye, None)
+                    } else {
+                        history.push(format!(
+                            "📎 Chargement de « {} »…",
+                            chemins_pour_envoi.join(" ")
+                        ));
+                        match Input::from_files(config, &texte_envoye, chemins_pour_envoi, None).await {
+                            Ok(inp) => inp,
+                            Err(err) => {
+                                history.push(format!("Erreur : {err:#}"));
+                                continue;
+                            }
+                        }
+                    };
                     let streamed = input_obj.stream();
                     let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<Progres>();
                     crate::utils::SPINNER_MUET.store(true, Ordering::Relaxed);
@@ -1657,12 +1828,50 @@ mod tests {
         cfg.perm_level = "rwx-".to_string();
         let config: GlobalConfig = Arc::new(RwLock::new(cfg));
         let (enrichi, joints) =
-            enrichir_mentions_arobase(&config, "Regarde @src/moteur.rs:2-3 et @../secret", &dir);
-        assert_eq!(joints, vec!["📎 joint : src/moteur.rs (lignes 2-3)"]);
+            enrichir_mentions_arobase(&config, "Regarde @src/moteur.rs:2-3 et @src et @../secret", &dir);
+        assert_eq!(
+            joints,
+            vec![
+                "📎 joint : src/moteur.rs (lignes 2-3)",
+                "📎 joint : répertoire src (1 fichier(s) listés)"
+            ]
+        );
         assert!(enrichi.contains("2: deux\n3: trois"), "{enrichi}");
+        assert!(enrichi.contains("Répertoire joint : src"), "{enrichi}");
         assert!(!enrichi.contains("1: un"), "{enrichi}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn barre_de_defilement_verticale_rendue_et_cliquable() {
+        use parking_lot::RwLock;
+        use ratatui::backend::TestBackend;
+        use std::sync::Arc;
+
+        let config: GlobalConfig = Arc::new(RwLock::new(Config::default()));
+        let history: Vec<String> = (1..=60).map(|i| format!("ligne de conversation {i}")).collect();
+        let saisie = Saisie::default();
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        let mut defilement = Defilement::default();
+        terminal
+            .draw(|frame| {
+                render(frame, &config, &history, &saisie, &mut defilement, false, Vue::default());
+            })
+            .unwrap();
+        let (bx, by, bh, max_scroll) = defilement.barre.expect("barre attendue en 80x20");
+        assert_eq!(bx, 79);
+        assert!(max_scroll > 20);
+
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(bx, by)].symbol(), "▲");
+        assert_eq!(buf[(bx, by + bh - 1)].symbol(), "▼");
+
+        // Un clic en haut de la barre remonte tout en haut de l'historique ; en bas revient à 0.
+        defilement.positionner_par_souris(by);
+        assert_eq!(defilement.lignes, max_scroll);
+        defilement.positionner_par_souris(by + bh - 1);
+        assert_eq!(defilement.lignes, 0);
     }
 
     #[test]

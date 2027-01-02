@@ -499,19 +499,59 @@ async fn load_documents(
         files.push(("CMD", cmd, output));
     }
 
+    let est_dossier = local_paths.iter().any(|p| std::path::Path::new(p).is_dir());
     let local_files = expand_glob_paths(&local_paths, true).await?;
+    let multi = est_dossier || local_files.len() > 1;
+    const TAILLE_FICHIER_DOSSIER_MAX: u64 = 256_000;
+    const CUMUL_DOSSIER_CARACTERES_MAX: usize = 120_000;
+    let mut cumul_caracteres = 0usize;
+    let mut ignores_suite = 0usize;
+
     for file_path in local_files {
         if is_image(&file_path) {
+            if est_dossier {
+                // Dans un dossier de code, ignorer les images pour ne pas saturer les modèles texte.
+                continue;
+            }
             let contents = read_media_to_data_url(&file_path)
                 .with_context(|| format!("Impossible de lire le média '{file_path}'"))?;
             data_urls.insert(sha256(&contents), file_path);
             medias.push(contents)
+        } else if multi {
+            if cumul_caracteres >= CUMUL_DOSSIER_CARACTERES_MAX {
+                ignores_suite += 1;
+                continue;
+            }
+            let trop_gros = std::fs::metadata(&file_path)
+                .map(|m| m.len() > TAILLE_FICHIER_DOSSIER_MAX)
+                .unwrap_or(true);
+            if trop_gros {
+                continue;
+            }
+            // Dans un répertoire, un fichier binaire ou non UTF-8 est simplement ignoré.
+            let Ok(document) = load_file(loaders, &file_path).await else {
+                continue;
+            };
+            if document.contents.contains('\0') {
+                continue;
+            }
+            cumul_caracteres += document.contents.chars().count();
+            files.push(("FILE", file_path, document.contents));
         } else {
             let document = load_file(loaders, &file_path)
                 .await
                 .with_context(|| format!("Impossible de lire le fichier '{file_path}'"))?;
             files.push(("FILE", file_path, document.contents));
         }
+    }
+    if ignores_suite > 0 {
+        files.push((
+            "NOTE",
+            "limite_contexte".to_string(),
+            format!(
+                "{ignores_suite} fichier(s) supplémentaire(s) non joint(s) pour préserver la fenêtre de contexte ; utilisez fs_list, fs_grep ou fs_read pour les consulter."
+            ),
+        ));
     }
 
     for file_url in remote_urls {
@@ -592,5 +632,35 @@ mod tests_resume {
         let last = messages.last().unwrap();
         assert!(last.role.is_user());
         assert_eq!(last.content.to_text(), "Reprise après la pause de 40 tours");
+    }
+
+    #[tokio::test]
+    async fn from_files_sur_repertoire_parcourt_sous_dossiers_et_ignore_binaires_et_target() {
+        let dir = std::env::temp_dir().join(format!("aichat-dir-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/sous")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(dir.join("src/sous/mod.rs"), "pub fn utile() {}").unwrap();
+        std::fs::write(dir.join("src/binaire.dat"), [0xffu8, 0xfe, 0x00, 0x80]).unwrap();
+        std::fs::write(dir.join("target/genere.rs"), "fn ignore() {}").unwrap();
+
+        let mut cfg = Config::default();
+        cfg.perm_level = "r--".to_string();
+        let config: GlobalConfig = Arc::new(RwLock::new(cfg));
+        let input = Input::from_files(
+            &config,
+            "Analyse ce projet",
+            vec![dir.to_string_lossy().to_string()],
+            None,
+        )
+        .await
+        .unwrap();
+        let texte = input.text();
+        assert!(texte.contains("fn main() {}"), "{texte}");
+        assert!(texte.contains("pub fn utile() {}"), "{texte}");
+        assert!(!texte.contains("fn ignore() {}"), "{texte}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
