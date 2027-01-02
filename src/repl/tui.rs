@@ -10,7 +10,10 @@ use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute, queue,
     style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
-    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{
+        self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen,
+        LeaveAlternateScreen,
+    },
 };
 use reedline::Completer;
 use std::io::{stdout, Write};
@@ -226,6 +229,8 @@ fn draw(
         out.flush()?;
         return Ok(());
     }
+    // Image complète envoyée d’un bloc : évite le clignotement entre effacement et dessin.
+    queue!(out, BeginSynchronizedUpdate)?;
     for row in 0..height {
         queue!(out, MoveTo(0, row as u16), Clear(ClearType::CurrentLine))?;
     }
@@ -325,7 +330,7 @@ fn draw(
     let cursor_x = unicode_width::UnicodeWidthStr::width(visible.as_str()).min(width) as u16;
     queue!(out, MoveTo(0, (height - 1) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width)), ResetColor)?;
     // Laisser le curseur dans la saisie après le dessin du pied de page.
-    queue!(out, MoveTo(cursor_x, (height - 2) as u16), Show)?;
+    queue!(out, MoveTo(cursor_x, (height - 2) as u16), Show, EndSynchronizedUpdate)?;
     out.flush()?;
     Ok(())
 }
