@@ -1442,6 +1442,14 @@ pub async fn run_tui(
                     }
                     let mut chemins_pour_envoi: Vec<String> = vec![];
                     let mut texte_demande = line.clone();
+                    let auto_objectif = match parse_command(&line) {
+                        Some((".auto", args)) => Some(args.unwrap_or("").to_string()),
+                        _ => None,
+                    };
+                    if auto_objectif.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                        history.push("Utilisation : .auto <objectif>".into());
+                        continue;
+                    }
                     if line.trim_start().starts_with('.') {
                         let trimmed = line.trim();
                         if trimmed == ".file" || trimmed.starts_with(".file ") {
@@ -1487,7 +1495,7 @@ pub async fn run_tui(
                             texte_demande = question.to_string();
                         }
                     }
-                    if chemins_pour_envoi.is_empty() && line.trim_start().starts_with('.') {
+                    if auto_objectif.is_none() && chemins_pour_envoi.is_empty() && line.trim_start().starts_with('.') {
                         // Commande REPL : .help/.perm/.info s’affichent dans l’historique du TUI,
                         // les autres (sélecteurs…) s’exécutent hors plein écran.
                         let trimmed = line.trim();
@@ -1599,7 +1607,7 @@ pub async fn run_tui(
                     let (texte_envoye, joints) =
                         enrichir_mentions_arobase(config, &texte_demande, &dossier_courant);
                     history.extend(joints);
-                    if chemins_pour_envoi.is_empty() && !fichiers_attente.is_empty() {
+                    if auto_objectif.is_none() && chemins_pour_envoi.is_empty() && !fichiers_attente.is_empty() {
                         chemins_pour_envoi = std::mem::take(&mut fichiers_attente);
                     }
                     let input_obj = if chemins_pour_envoi.is_empty() {
@@ -1623,7 +1631,12 @@ pub async fn run_tui(
                     let mut live: Option<String> = None;
                     let debut = Instant::now();
                     let result = {
-                        let appel = super::ask_avec_progres(config, abort_signal.clone(), input_obj, true, false, Some(progres_tx));
+                        let appel = async {
+                            match auto_objectif.as_deref() {
+                                Some(objectif) => super::lancer_auto(config, abort_signal.clone(), objectif, Some(progres_tx)).await,
+                                None => super::ask_avec_progres(config, abort_signal.clone(), input_obj, true, false, Some(progres_tx)).await,
+                            }
+                        };
                         tokio::pin!(appel);
                         let mut image = tokio::time::interval(Duration::from_millis(80));
                         image.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1669,7 +1682,7 @@ pub async fn run_tui(
                         }
                     }
                     match result {
-                        Ok(_) if streamed => {}
+                        Ok(_) if streamed || auto_objectif.is_some() => {}
                         Ok(_) => {
                             if let Some(last) = config.read().last_message.clone() {
                                 let reponse = crate::utils::strip_think_tag(&last.output);

@@ -5,6 +5,7 @@ instructions: |
   Réponds en français, de façon concise. Raisonne et explique ta démarche en français, y compris dans ton raisonnement.
   Avant de modifier un fichier, lis-le. Fais des changements petits et ciblés.
   Utilise code_symboles, code_usages (pour voir qui définit et utilise un symbole avant de le modifier), fs_glob, fs_grep (avec contexte), fs_read (avec debut et fin), fs_list et git_lire pour explorer efficacement le projet.
+  Pour une recherche ciblée sans encombrer le contexte principal, délègue à sous_agent avec agent « analyst » ou « plan » et une mission précise ; vérifie les citations signalées comme invalides.
   Si tu découvres une décision, une convention ou un piège durable du projet, consigne-le avec memoire_projet (action « noter », sans secret) pour les sessions suivantes.
   Utilise fs_edit pour un remplacement unique, fs_multi_edit pour plusieurs remplacements atomiques dans un même fichier, fs_write pour créer ou réécrire un fichier complet, et todo pour tenir à jour l’avancement des étapes (« - [~] » puis « - [x] »).
   Quand tu crées ou modifies du code, lance la vérification avec cmd_run (par exemple cargo build puis cargo test) et corrige ce qui échoue. L’utilisateur confirme chaque commande ; si elle est refusée, indique la commande à lancer à la main.

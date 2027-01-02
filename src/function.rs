@@ -1,6 +1,6 @@
 use crate::{
     client::Progres,
-    config::{Agent, Config, GlobalConfig},
+    config::{Agent, Config, GlobalConfig, Input, RoleLike},
     utils::*,
 };
 
@@ -40,8 +40,8 @@ pub fn eval_tool_calls(config: &GlobalConfig, calls: Vec<ToolCall>) -> Result<Ve
 
 /// Comme `eval_tool_calls`, mais chaque outil tourne hors du runtime : l’interface reste
 /// réactive pendant une commande longue ou une confirmation.
-pub async fn eval_tool_calls_async(config: &GlobalConfig, calls: Vec<ToolCall>) -> Result<Vec<ToolResult>> {
-    eval_tool_calls_with_progres(config, calls, None).await
+pub async fn eval_tool_calls_async(config: &GlobalConfig, calls: Vec<ToolCall>, abort: AbortSignal) -> Result<Vec<ToolResult>> {
+    eval_tool_calls_with_progres(config, calls, None, abort).await
 }
 
 /// Comme `eval_tool_calls_async`, en diffusant en direct au TUI la sortie des commandes `cmd_run`.
@@ -49,10 +49,22 @@ pub async fn eval_tool_calls_with_progres(
     config: &GlobalConfig,
     calls: Vec<ToolCall>,
     progres: Option<tokio::sync::mpsc::UnboundedSender<Progres>>,
+    abort: AbortSignal,
 ) -> Result<Vec<ToolResult>> {
     let calls = preparer_appels(calls)?;
     let mut valeurs = vec![];
     for call in calls {
+        if abort.aborted() { bail!("Interrompu."); }
+        if call.name == "sous_agent" && call.builtin_arguments(config).is_some() {
+            let args = call.builtin_arguments(config).unwrap_or_default();
+            let valeur = match executer_sous_agent(config, &args, progres.as_ref(), abort.clone()).await {
+                Ok(v) => v,
+                Err(err) => erreur_outil(&call.name, &err),
+            };
+            if abort.aborted() { bail!("Interrompu."); }
+            valeurs.push((call, valeur));
+            continue;
+        }
         let config = config.clone();
         let progres = progres.clone();
         let couple = tokio::task::spawn_blocking(move || {
@@ -67,6 +79,91 @@ pub async fn eval_tool_calls_with_progres(
         valeurs.push(couple);
     }
     Ok(assembler(valeurs))
+}
+
+const OUTILS_SOUS_AGENT: &[&str] = &["fs_read", "fs_list", "fs_grep", "fs_glob", "code_symboles", "code_usages", "git_lire"];
+
+pub(crate) fn declarations_sous_agent() -> Vec<FunctionDeclaration> {
+    builtin_declarations().into_iter()
+        .filter(|f| OUTILS_SOUS_AGENT.contains(&f.name.as_str())).collect()
+}
+
+async fn executer_sous_agent(
+    config: &GlobalConfig,
+    args: &Value,
+    progres: Option<&tokio::sync::mpsc::UnboundedSender<Progres>>,
+    abort: AbortSignal,
+) -> Result<Value> {
+    let nom = arg_str(args, "agent", "sous_agent")?;
+    if !matches!(nom, "analyst" | "plan") {
+        bail!("Seuls les sous-agents analyst et plan sont autorisés.");
+    }
+    let mission = arg_str(args, "mission", "sous_agent")?.trim();
+    if mission.is_empty() || mission.chars().count() > 4000 {
+        bail!("La mission doit contenir entre 1 et 4 000 caractères.");
+    }
+    let mut agent = Agent::init(config, nom, abort.clone()).await?;
+    // Une délégation ne doit pas transférer silencieusement des données vers
+    // un autre fournisseur configuré pour l’agent appelé.
+    let modele_parent = config.read().extract_role().model().clone();
+    agent.set_model(modele_parent);
+    let mut input = Input::from_str(config, mission, Some(agent.to_role()));
+    input.isoler_outils();
+    if let Some(tx) = progres {
+        let _ = tx.send(Progres::Ligne(format!("↳ sous-agent {nom} · mission : {mission}")));
+    }
+    for tour in 1..=8 {
+        if abort.aborted() { bail!("Sous-agent interrompu."); }
+        let client = input.create_client()?;
+        let sortie = tokio::select! {
+            _ = wait_abort_signal(&abort) => bail!("Sous-agent interrompu."),
+            sortie = client.chat_completions(input.clone()) => sortie?,
+        };
+        let mut appels = sortie.tool_calls;
+        if appels.is_empty() {
+            appels = crate::client::rattraper_appels_texte(&sortie.text, &input.tools_autorises());
+        }
+        if appels.is_empty() {
+            let synthese: String = strip_think_tag(&sortie.text).trim().chars().take(4000).collect();
+            if synthese.is_empty() { bail!("Le sous-agent n’a fourni aucune synthèse."); }
+            let dossier = std::env::current_dir()?;
+            let verification = crate::citations::rapport(&synthese, &dossier);
+            if nom == "analyst" { crate::citations::memoriser(&synthese, &dossier); }
+            else { crate::citations::memoriser_plan(&synthese, &dossier); }
+            return Ok(json!({"agent": nom, "synthese": synthese, "verification_citations": verification}));
+        }
+        let mut resultats = Vec::new();
+        for appel in preparer_appels(appels)? {
+            if abort.aborted() { bail!("Sous-agent interrompu."); }
+            let valeur = if !OUTILS_SOUS_AGENT.contains(&appel.name.as_str()) {
+                json!({"error": "Outil interdit au sous-agent en lecture seule."})
+            } else {
+                let arguments = if appel.arguments.is_object() {
+                    Some(appel.arguments.clone())
+                } else {
+                    appel.arguments.as_str().and_then(|s| serde_json::from_str(s).ok())
+                };
+                match arguments {
+                    Some(args) => {
+                        let cfg = config.clone();
+                        let outil = appel.name.clone();
+                        tokio::task::spawn_blocking(move || {
+                            check_tool_perm(&cfg, &outil, &args)
+                                .and_then(|_| eval_builtin_tool(&cfg, &outil, &args, None))
+                                .unwrap_or_else(|e| erreur_outil(&outil, &e))
+                        }).await.context("Échec d’un outil du sous-agent")?
+                    }
+                    None => json!({"error": "Arguments invalides."}),
+                }
+            };
+            if let Some(tx) = progres {
+                let _ = tx.send(Progres::Ligne(format!("↳ [{tour}/8] ⚙ {}", appel.name)));
+            }
+            resultats.push(ToolResult::new(appel, valeur));
+        }
+        input = input.merge_tool_results(sortie.text, resultats);
+    }
+    bail!("Sous-agent arrêté après 8 tours sans synthèse finale.")
 }
 
 fn preparer_appels(calls: Vec<ToolCall>) -> Result<Vec<ToolCall>> {
@@ -445,6 +542,7 @@ pub fn is_builtin_tool(name: &str) -> bool {
             | "fs_glob"
             | "code_symboles"
             | "code_usages"
+            | "sous_agent"
             | "memoire_projet"
             | "git_lire"
             | "cmd_run"
@@ -486,6 +584,12 @@ fn schema(properties: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonSchema 
 
 pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
     vec![
+        FunctionDeclaration {
+            name: "sous_agent".to_string(),
+            description: "Déléguer une recherche en lecture seule à analyst ou plan dans un contexte isolé.".to_string(),
+            parameters: schema(vec![("agent", "string", "analyst ou plan"), ("mission", "string", "Question précise")], &["agent", "mission"]),
+            agent: false,
+        },
         FunctionDeclaration {
             name: "fs_read".to_string(),
             description: "Lire le contenu d’un fichier texte".to_string(),
@@ -2364,6 +2468,20 @@ mod tests_autorisation_session {
 #[cfg(test)]
 mod tests_outils_lecture {
     use super::*;
+
+    #[tokio::test]
+    async fn sous_agent_refuse_agents_non_autorises_et_outils_dangereux() {
+        let noms: Vec<String> = declarations_sous_agent().into_iter().map(|d| d.name).collect();
+        assert!(noms.contains(&"fs_read".to_string()));
+        for interdit in ["cmd_run", "fs_write", "fs_edit", "sous_agent", "memoire_projet"] {
+            assert!(!noms.contains(&interdit.to_string()));
+        }
+        let erreur = executer_sous_agent(
+            &config_rwx(), &json!({"agent":"code", "mission":"modifier"}), None,
+            create_abort_signal()
+        ).await.unwrap_err();
+        assert!(erreur.to_string().contains("analyst et plan"));
+    }
     use parking_lot::RwLock;
     use std::sync::Arc;
 

@@ -274,7 +274,7 @@ pub async fn run_repl_command(
             ".diff" => println!("{}", crate::snapshot::diff_depot()),
             ".check" => println!("{}", crate::check::texte_commande(args)),
             ".memoire" => println!("{}", crate::memoire::texte_commande(args)),
-            ".auto" => lancer_auto(config, abort_signal.clone(), args.unwrap_or("")).await?,
+            ".auto" => { lancer_auto(config, abort_signal.clone(), args.unwrap_or(""), None).await?; },
             ".perm" => match args {
                 None => println!("{}", config.read().perm_info()),
                 Some(value) => {
@@ -719,11 +719,15 @@ async fn ask_avec_progres(
 
 /// `.auto <objectif>` : enchaîne analyste → plan → code, chaque phase recevant la sortie précédente.
 /// L'agent reste `code` à la fin. Échap ou Ctrl+C interrompt entre deux phases.
-async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif: &str) -> Result<()> {
+async fn lancer_auto(
+    config: &GlobalConfig,
+    abort_signal: AbortSignal,
+    objectif: &str,
+    progres: Option<tokio::sync::mpsc::UnboundedSender<Progres>>,
+) -> Result<Vec<String>> {
     let objectif = objectif.trim();
     if objectif.is_empty() {
-        println!("Utilisation : .auto <objectif>");
-        return Ok(());
+        return Ok(vec!["Utilisation : .auto <objectif>".into()]);
     }
     {
         let cfg = config.read();
@@ -740,11 +744,14 @@ async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif:
         ("code", "Exécution"),
     ];
     let mut precedent = String::new();
+    let mut trace = Vec::new();
     for (numero, (agent, titre)) in phases.iter().enumerate() {
         if abort_signal.aborted() {
             bail!("Interrompu.");
         }
-        println!("── Phase {}/{} · {titre} ({agent}) ──", numero + 1, phases.len());
+        let entete = format!("── Phase {}/{} · {titre} ({agent}) ──", numero + 1, phases.len());
+        if progres.is_none() { println!("{entete}"); }
+        emettre(&mut trace, &progres, entete);
         if config.read().session.is_some() {
             let nouvel_agent = crate::config::Agent::init(config, agent, abort_signal.clone()).await?;
             config.write().changer_agent_en_gardant_session(nouvel_agent)?;
@@ -760,7 +767,8 @@ async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif:
             format!("{precedent}\n\n# Objectif\n{objectif}")
         };
         let input = Input::from_str(config, &texte, None);
-        ask(config, abort_signal.clone(), input, false, true).await?;
+        let streaming = input.stream();
+        ask_avec_progres(config, abort_signal.clone(), input, false, progres.is_none(), progres.clone()).await?;
         let sortie = {
             let cfg = config.read();
             let dernier = cfg.last_message.as_ref().context("Phase sans réponse du modèle")?;
@@ -772,12 +780,15 @@ async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif:
             }
             dernier.output.clone()
         };
+        if progres.is_some() && !streaming {
+            emettre(&mut trace, &progres, format!("aichat> {sortie}"));
+        }
         if !precedent.is_empty() {
             precedent.push_str("\n\n");
         }
         precedent.push_str(&format!("# Sortie de la phase « {titre} » ({agent})\n{sortie}"));
     }
-    Ok(())
+    Ok(trace)
 }
 
 fn emettre(

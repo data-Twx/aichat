@@ -416,7 +416,7 @@ pub async fn call_chat_completions(
     let ret = abortable_run_with_spinner(
         client.chat_completions(input.clone()),
         "Génération",
-        abort_signal,
+        abort_signal.clone(),
     )
     .await;
 
@@ -438,7 +438,7 @@ pub async fn call_chat_completions(
                     client.global_config().read().print_markdown(&text)?;
                 }
             }
-            Ok((text, eval_tool_calls_async(client.global_config(), tool_calls).await?))
+            Ok((text, eval_tool_calls_async(client.global_config(), tool_calls, abort_signal).await?))
         }
         Err(err) => Err(err),
     }
@@ -472,7 +472,7 @@ pub async fn call_chat_completions_streaming(
             if !text.is_empty() && !text.ends_with('\n') {
                 println!();
             }
-            Ok((text, eval_tool_calls_async(client.global_config(), tool_calls).await?))
+            Ok((text, eval_tool_calls_async(client.global_config(), tool_calls, abort_signal).await?))
         }
         Err(err) => {
             if !text.is_empty() {
@@ -539,7 +539,7 @@ pub async fn call_chat_completions_live(
     }
     Ok((
         text,
-        eval_tool_calls_with_progres(client.global_config(), tool_calls, Some(progres)).await?,
+        eval_tool_calls_with_progres(client.global_config(), tool_calls, Some(progres), abort_signal).await?,
     ))
 }
 

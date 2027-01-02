@@ -1838,6 +1838,11 @@ impl Config {
                                     tool_names.insert(outil.to_string());
                                 }
                             }
+                            if self.agent.as_ref().is_some_and(|a| matches!(a.name(), "code" | "plan" | "analyst"))
+                                && declaration_names.contains("sous_agent")
+                            {
+                                tool_names.insert("sous_agent".to_string());
+                            }
                             if self.agent.as_ref().is_some_and(|a| a.name() == "plan")
                                 && declaration_names.contains("todo")
                             {

@@ -32,6 +32,7 @@ pub struct Input {
     rag_name: Option<String>,
     with_session: bool,
     with_agent: bool,
+    outils_isoles: bool,
 }
 
 impl Input {
@@ -53,6 +54,7 @@ impl Input {
             rag_name: None,
             with_session,
             with_agent,
+            outils_isoles: false,
         }
     }
 
@@ -135,6 +137,7 @@ impl Input {
             rag_name: None,
             with_session,
             with_agent,
+            outils_isoles: false,
         })
     }
 
@@ -260,7 +263,11 @@ impl Input {
         patch_messages(&mut messages, model);
         model.guard_max_input_tokens(&messages)?;
         let (temperature, top_p) = (self.role().temperature(), self.role().top_p());
-        let functions = self.config.read().select_functions(self.role());
+        let functions = if self.outils_isoles {
+            Some(crate::function::declarations_sous_agent())
+        } else {
+            self.config.read().select_functions(self.role())
+        };
         Ok(ChatCompletionsData {
             messages,
             temperature,
@@ -304,6 +311,9 @@ impl Input {
     }
 
     pub fn tools_autorises(&self) -> std::collections::HashSet<String> {
+        if self.outils_isoles {
+            return crate::function::declarations_sous_agent().into_iter().map(|f| f.name).collect();
+        }
         self.config
             .read()
             .select_functions(self.role())
@@ -311,6 +321,10 @@ impl Input {
             .into_iter()
             .map(|f| f.name)
             .collect()
+    }
+
+    pub(crate) fn isoler_outils(&mut self) {
+        self.outils_isoles = true;
     }
 
     pub fn session<'a>(&self, session: &'a Option<Session>) -> Option<&'a Session> {
