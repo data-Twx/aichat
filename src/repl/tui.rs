@@ -693,6 +693,27 @@ fn nom_affiche_agent(nom: &str) -> &str {
     }
 }
 
+/// Nombre maximal de lignes de sortie affichées pour une commande `!`.
+const SORTIE_COMMANDE_MAX: usize = 40;
+
+/// Lance une commande tapée avec `!` et renvoie les lignes à afficher dans le chat.
+fn lignes_commande(commande: &str) -> Vec<String> {
+    let resultat = match crate::function::executer_commande(commande) {
+        Ok(resultat) => resultat,
+        Err(err) => return vec![format!("Erreur : {err:#}")],
+    };
+    let code = resultat["code"].as_i64().unwrap_or(-1);
+    let sortie: Vec<&str> = resultat["sortie"].as_str().unwrap_or("").lines().collect();
+    let mut lignes = vec![format!("$ {commande}")];
+    if sortie.len() > SORTIE_COMMANDE_MAX {
+        lignes.push(format!("  … {} lignes masquées", sortie.len() - SORTIE_COMMANDE_MAX));
+    }
+    let debut = sortie.len().saturating_sub(SORTIE_COMMANDE_MAX);
+    lignes.extend(sortie[debut..].iter().map(|ligne| format!("  {ligne}")));
+    lignes.push(format!("→ code {code}"));
+    lignes
+}
+
 /// Copie la dernière réponse dans le presse-papiers (commande `.copy` du TUI).
 fn copier_derniere_reponse(config: &GlobalConfig) -> String {
     let reponse = config
@@ -943,6 +964,12 @@ pub async fn run_tui(
                         _ => line,
                     };
                     history.push(format!("vous> {line}"));
+                    if let Some(commande) = line.trim().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty()) {
+                        // Commande tapée par l’utilisateur : lancée directement, sans passer par le modèle.
+                        history.extend(lignes_commande(commande));
+                        scroll = 0;
+                        continue;
+                    }
                     if let Some((path, infer)) = requested_directory(&line) {
                         match change_directory(path, infer) {
                             Ok(path) => {
@@ -1233,5 +1260,18 @@ mod tests_cycle_agent {
         assert_eq!(agent_suivant(Some("analyst")), "code");
         assert_eq!(agent_suivant(Some("autre")), "code");
         assert_eq!(nom_affiche_agent("code"), "build");
+    }
+}
+
+#[cfg(test)]
+mod tests_commande_bang {
+    use super::*;
+
+    #[test]
+    fn commande_bang_affiche_sortie_et_code_de_retour() {
+        let lignes = lignes_commande("echo bonjour; exit 3");
+        assert_eq!(lignes.first().map(String::as_str), Some("$ echo bonjour; exit 3"));
+        assert!(lignes.iter().any(|l| l == "  bonjour"));
+        assert_eq!(lignes.last().map(String::as_str), Some("→ code 3"));
     }
 }

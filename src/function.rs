@@ -613,7 +613,7 @@ pub(crate) fn confirmer(message: &str) -> bool {
 }
 
 /// Lance la commande via `sh -c` dans le dossier courant, avec délai et sortie bornée.
-fn executer_commande(commande: &str) -> Result<Value> {
+pub(crate) fn executer_commande(commande: &str) -> Result<Value> {
     let enfant = Command::new("sh")
         .arg("-c")
         .arg(commande)
