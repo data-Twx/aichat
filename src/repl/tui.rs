@@ -335,16 +335,18 @@ fn draw(
         }
     }
     // Saisie encadrée comme les autres fenêtres : 3 lignes, la fin du texte reste visible.
-    cadre(out, 0, height - 4, width, 3, "Saisie", Color::Green)?;
-    let inner = width.saturating_sub(4).max(1);
+    // Alignée sur la colonne de la conversation, pas sous le Projet ni l’Activité.
+    let (saisie_x, saisie_w) = (sidebar_width, chat_width);
+    cadre(out, saisie_x, height - 4, saisie_w, 3, "Saisie", Color::Green)?;
+    let inner = saisie_w.saturating_sub(4).max(1);
     let (texte, couleur) = if input.is_empty() {
         ("› Tapez ou dictez (Hex) · Entrée envoie".to_string(), Color::DarkGrey)
     } else {
         (format!("› {input}"), Color::Green)
     };
     let visible = wrap_line(&texte, inner).pop().unwrap_or_default();
-    queue!(out, MoveTo(2, (height - 3) as u16), SetForegroundColor(accent(couleur)), Print(&visible), ResetColor)?;
-    let cursor_x = (2 + unicode_width::UnicodeWidthStr::width(visible.as_str())).min(width - 2) as u16;
+    queue!(out, MoveTo((saisie_x + 2) as u16, (height - 3) as u16), SetForegroundColor(accent(couleur)), Print(&visible), ResetColor)?;
+    let cursor_x = (saisie_x + 2 + unicode_width::UnicodeWidthStr::width(visible.as_str())).min(saisie_x + saisie_w - 2) as u16;
     queue!(out, MoveTo(0, (height - 1) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width)), ResetColor)?;
     // Laisser le curseur dans la saisie après le dessin du pied de page.
     queue!(out, MoveTo(cursor_x, (height - 3) as u16), Show, EndSynchronizedUpdate)?;
