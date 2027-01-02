@@ -1846,9 +1846,9 @@ impl Config {
                         } else if declaration_names.contains(item) {
                             tool_names.insert(item.to_string());
                         }
-                        // Lecture seule : qui peut lire peut aussi chercher et consulter l’historique Git.
+                        // Lecture seule : qui peut lire peut aussi chercher, filtrer, cartographier et consulter Git.
                         if item == "fs_read" {
-                            for outil in ["fs_grep", "git_lire"] {
+                            for outil in ["fs_grep", "fs_glob", "code_symboles", "git_lire"] {
                                 if declaration_names.contains(outil) {
                                     tool_names.insert(outil.to_string());
                                 }

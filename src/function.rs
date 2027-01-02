@@ -434,7 +434,19 @@ pub fn run_llm_function(
 }
 
 pub fn is_builtin_tool(name: &str) -> bool {
-    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list" | "fs_grep" | "git_lire" | "cmd_run" | "todo")
+    matches!(
+        name,
+        "fs_read"
+            | "fs_write"
+            | "fs_edit"
+            | "fs_list"
+            | "fs_grep"
+            | "fs_glob"
+            | "code_symboles"
+            | "git_lire"
+            | "cmd_run"
+            | "todo"
+    )
 }
 
 fn schema(properties: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonSchema {
@@ -533,14 +545,36 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
         },
         FunctionDeclaration {
             name: "fs_grep".to_string(),
-            description: "Chercher un texte dans les fichiers d’un dossier : renvoie fichier:ligne et la ligne. Ignore les dossiers générés et les fichiers binaires.".to_string(),
+            description: "Chercher un texte dans les fichiers d’un dossier : renvoie fichier:ligne et la ligne (avec lignes de contexte optionnelles). Ignore les dossiers générés et les fichiers binaires.".to_string(),
             parameters: schema(
                 vec![
                     ("motif", "string", "Texte à chercher (recherche littérale)"),
                     ("path", "string", "Dossier ou fichier où chercher (défaut : dossier courant)"),
                     ("insensible", "boolean", "Ignorer la casse (défaut : false)"),
+                    ("contexte", "integer", "Lignes de contexte avant et après chaque correspondance (0 à 5, défaut : 0)"),
                 ],
                 &["motif"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "fs_glob".to_string(),
+            description: "Trouver des fichiers par motif glob (ex. « *.rs », « src/**/*.yaml »), triés du plus récemment modifié au plus ancien.".to_string(),
+            parameters: schema(
+                vec![
+                    ("motif", "string", "Motif glob, par exemple « *.rs » ou « assets/**/index.yaml »"),
+                    ("path", "string", "Dossier racine (défaut : dossier courant)"),
+                ],
+                &["motif"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "code_symboles".to_string(),
+            description: "Extraire le squelette structurel (fonctions, structures, classes, traits, modules) d’un fichier ou d’un dossier avec fichier:ligne.".to_string(),
+            parameters: schema(
+                vec![("path", "string", "Fichier ou dossier à cartographier (défaut : dossier courant)")],
+                &[],
             ),
             agent: false,
         },
@@ -671,8 +705,14 @@ fn eval_builtin_tool(
             let racine = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
             config.read().perm_guard_read(Path::new(racine))?;
             let insensible = args.get("insensible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let contexte = args
+                .get("contexte")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .min(5) as usize;
             let motif_cherche = if insensible { motif.to_lowercase() } else { motif.to_string() };
             let mut trouves: Vec<String> = vec![];
+            let mut correspondances = 0usize;
             let mut parcourus = 0usize;
             let mut tronque = false;
             parcourir_fichiers(Path::new(racine), 0, &mut |fichier| {
@@ -687,12 +727,133 @@ fn eval_builtin_tool(
                     return true;
                 }
                 parcourus += 1;
-                for (numero, ligne) in texte.lines().enumerate() {
-                    let cible = if insensible { ligne.to_lowercase() } else { ligne.to_string() };
+                let lignes: Vec<&str> = texte.lines().collect();
+                let mut indices_match: Vec<usize> = vec![];
+                for (numero, ligne) in lignes.iter().enumerate() {
+                    let cible = if insensible { ligne.to_lowercase() } else { (*ligne).to_string() };
                     if cible.contains(&motif_cherche) {
-                        let extrait: String = ligne.chars().take(LIGNE_RESULTAT_MAX).collect();
+                        indices_match.push(numero);
+                        correspondances += 1;
+                        if correspondances >= GREP_RESULTATS_MAX {
+                            tronque = true;
+                            break;
+                        }
+                    }
+                }
+                if indices_match.is_empty() {
+                    return !tronque;
+                }
+                if contexte == 0 {
+                    for numero in indices_match {
+                        let extrait: String = lignes[numero].chars().take(LIGNE_RESULTAT_MAX).collect();
                         trouves.push(format!("{}:{}: {extrait}", fichier.display(), numero + 1));
-                        if trouves.len() >= GREP_RESULTATS_MAX {
+                    }
+                } else {
+                    let ensemble: HashSet<usize> = indices_match.iter().copied().collect();
+                    let mut plages: Vec<(usize, usize)> = vec![];
+                    for &m in &indices_match {
+                        let deb = m.saturating_sub(contexte);
+                        let fin = (m + contexte).min(lignes.len().saturating_sub(1));
+                        if let Some(derniere) = plages.last_mut() {
+                            if deb <= derniere.1 + 1 {
+                                derniere.1 = derniere.1.max(fin);
+                                continue;
+                            }
+                        }
+                        plages.push((deb, fin));
+                    }
+                    for (idx_p, (deb, fin)) in plages.into_iter().enumerate() {
+                        if idx_p > 0 {
+                            trouves.push("--".to_string());
+                        }
+                        for i in deb..=fin {
+                            let extrait: String = lignes[i].chars().take(LIGNE_RESULTAT_MAX).collect();
+                            let sep = if ensemble.contains(&i) { ':' } else { '-' };
+                            trouves.push(format!("{}{sep}{}{sep} {extrait}", fichier.display(), i + 1));
+                        }
+                    }
+                }
+                !tronque
+            });
+            Ok(json!({
+                "motif": motif,
+                "resultats": trouves,
+                "correspondances": correspondances,
+                "fichiers_parcourus": parcourus,
+                "tronque": tronque,
+            }))
+        }
+        "fs_glob" => {
+            let motif = arg_str(args, "motif", name)?;
+            if motif.trim().is_empty() {
+                bail!("motif vide pour fs_glob");
+            }
+            let racine_str = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            let racine = Path::new(racine_str);
+            config.read().perm_guard_read(racine)?;
+            let mut candidats: Vec<(std::time::SystemTime, String)> = vec![];
+            parcourir_fichiers(racine, 0, &mut |fichier| {
+                let relatif = fichier
+                    .strip_prefix(racine)
+                    .unwrap_or(fichier)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let affichable = if racine_str == "." {
+                    relatif.clone()
+                } else {
+                    fichier.to_string_lossy().replace('\\', "/")
+                };
+                if correspond_glob(motif, &relatif) {
+                    let mtime = fs::metadata(fichier)
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    candidats.push((mtime, affichable));
+                }
+                true
+            });
+            candidats.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+            let tronque = candidats.len() > GLOB_RESULTATS_MAX;
+            let fichiers: Vec<String> = candidats
+                .into_iter()
+                .take(GLOB_RESULTATS_MAX)
+                .map(|(_, chemin)| chemin)
+                .collect();
+            Ok(json!({
+                "motif": motif,
+                "fichiers": fichiers,
+                "tronque": tronque,
+            }))
+        }
+        "code_symboles" => {
+            let racine = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            config.read().perm_guard_read(Path::new(racine))?;
+            let mut symboles: Vec<String> = vec![];
+            let mut parcourus = 0usize;
+            let mut tronque = false;
+            parcourir_fichiers(Path::new(racine), 0, &mut |fichier| {
+                let Some(ext) = fichier.extension().and_then(|e| e.to_str()) else {
+                    return true;
+                };
+                if !matches!(
+                    ext,
+                    "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "c" | "h" | "cpp" | "hpp"
+                ) {
+                    return true;
+                }
+                if fs::metadata(fichier).map(|m| m.len()).unwrap_or(0) > GREP_TAILLE_MAX {
+                    return true;
+                }
+                let Ok(texte) = fs::read_to_string(fichier) else {
+                    return true;
+                };
+                if texte.contains('\0') {
+                    return true;
+                }
+                parcourus += 1;
+                for (numero, ligne) in texte.lines().enumerate() {
+                    if let Some(signature) = extraire_symbole_ligne(ext, ligne) {
+                        symboles.push(format!("{}:{}: {signature}", fichier.display(), numero + 1));
+                        if symboles.len() >= SYMBOLES_MAX {
                             tronque = true;
                             return false;
                         }
@@ -701,8 +862,8 @@ fn eval_builtin_tool(
                 true
             });
             Ok(json!({
-                "motif": motif,
-                "resultats": trouves,
+                "path": racine,
+                "symboles": symboles,
                 "fichiers_parcourus": parcourus,
                 "tronque": tronque,
             }))
@@ -1095,11 +1256,143 @@ fn arreter(enfant: &mut std::process::Child) {
     let _ = enfant.wait();
 }
 
-/// Fichiers parcourus par fs_grep : taille maximale, résultats et profondeur.
+/// Fichiers parcourus par fs_grep / fs_glob / code_symboles : taille maximale, résultats et profondeur.
 const GREP_TAILLE_MAX: u64 = 1_000_000;
 const GREP_RESULTATS_MAX: usize = 100;
+const GLOB_RESULTATS_MAX: usize = 200;
+const SYMBOLES_MAX: usize = 200;
 const GREP_PROFONDEUR_MAX: usize = 8;
 const LIGNE_RESULTAT_MAX: usize = 200;
+
+/// Vérifie si `chemin_relatif` (séparateur `/`) correspond au motif glob (`**`, `*`, `?`).
+pub(crate) fn correspond_glob(motif: &str, chemin_relatif: &str) -> bool {
+    let motif = motif.trim().trim_start_matches("./");
+    let chemin = chemin_relatif.trim_start_matches("./");
+    if !motif.contains('/') {
+        let nom = chemin.rsplit('/').next().unwrap_or(chemin);
+        return glob_segment(motif, nom) || glob_segments(&["**", motif], &chemin.split('/').collect::<Vec<_>>());
+    }
+    let m_segs: Vec<&str> = motif.split('/').filter(|s| !s.is_empty()).collect();
+    let c_segs: Vec<&str> = chemin.split('/').filter(|s| !s.is_empty()).collect();
+    glob_segments(&m_segs, &c_segs)
+}
+
+fn glob_segments(motif: &[&str], chemin: &[&str]) -> bool {
+    if motif.is_empty() {
+        return chemin.is_empty();
+    }
+    if motif[0] == "**" {
+        return glob_segments(&motif[1..], chemin)
+            || (!chemin.is_empty() && glob_segments(motif, &chemin[1..]));
+    }
+    !chemin.is_empty() && glob_segment(motif[0], chemin[0]) && glob_segments(&motif[1..], &chemin[1..])
+}
+
+fn glob_segment(motif: &str, texte: &str) -> bool {
+    let m: Vec<char> = motif.chars().collect();
+    let t: Vec<char> = texte.chars().collect();
+    let (mut mi, mut ti) = (0usize, 0usize);
+    let (mut etoile_m, mut etoile_t) = (None, 0usize);
+    while ti < t.len() {
+        if mi < m.len() && (m[mi] == '?' || m[mi] == t[ti]) {
+            mi += 1;
+            ti += 1;
+        } else if mi < m.len() && m[mi] == '*' {
+            etoile_m = Some(mi);
+            mi += 1;
+            etoile_t = ti;
+        } else if let Some(sm) = etoile_m {
+            mi = sm + 1;
+            etoile_t += 1;
+            ti = etoile_t;
+        } else {
+            return false;
+        }
+    }
+    while mi < m.len() && m[mi] == '*' {
+        mi += 1;
+    }
+    mi == m.len()
+}
+
+/// Extrait une signature de symbole de haut niveau si `ligne` en déclare un.
+fn extraire_symbole_ligne(ext: &str, ligne: &str) -> Option<String> {
+    let brut = ligne.trim_end();
+    let indent = brut.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let t = brut.trim_start();
+    if t.is_empty() || t.starts_with("//") || t.starts_with('#') || t.starts_with("/*") || t.starts_with('*') {
+        return None;
+    }
+    let retenu = match ext {
+        "rs" if indent <= 4 => {
+            let mut reste = t;
+            for modificateur in [
+                "pub(crate) ",
+                "pub(super) ",
+                "pub ",
+                "default ",
+                "async ",
+                "unsafe ",
+                "const ",
+            ] {
+                if let Some(apres) = reste.strip_prefix(modificateur) {
+                    reste = apres.trim_start();
+                }
+            }
+            if let Some(apres) = reste.strip_prefix("extern ") {
+                let apres = apres.trim_start();
+                if apres.starts_with('"') {
+                    if let Some(fin_abi) = apres[1..].find('"') {
+                        reste = apres[fin_abi + 2..].trim_start();
+                    }
+                } else {
+                    reste = apres;
+                }
+            }
+            reste.starts_with("fn ")
+                || reste.starts_with("struct ")
+                || reste.starts_with("enum ")
+                || reste.starts_with("trait ")
+                || reste.starts_with("impl ")
+                || reste.starts_with("impl<")
+                || reste.starts_with("mod ")
+                || reste.starts_with("type ")
+                || (indent == 0 && (t.starts_with("const ") || t.starts_with("pub const ") || t.starts_with("static ") || t.starts_with("pub static ") || t.starts_with("macro_rules! ")))
+        }
+        "py" if indent <= 4 => {
+            t.starts_with("def ") || t.starts_with("async def ") || t.starts_with("class ")
+        }
+        "ts" | "tsx" | "js" | "jsx" if indent <= 2 => {
+            let mut reste = t;
+            for m in ["export ", "default ", "declare ", "async "] {
+                if let Some(apres) = reste.strip_prefix(m) {
+                    reste = apres.trim_start();
+                }
+            }
+            reste.starts_with("function ")
+                || reste.starts_with("class ")
+                || reste.starts_with("interface ")
+                || reste.starts_with("type ")
+                || reste.starts_with("enum ")
+        }
+        "go" | "c" | "h" | "cpp" | "hpp" if indent == 0 => {
+            t.starts_with("func ")
+                || t.starts_with("type ")
+                || t.starts_with("struct ")
+                || t.starts_with("class ")
+                || t.starts_with("enum ")
+                || t.starts_with("namespace ")
+        }
+        _ => false,
+    };
+    if !retenu {
+        return None;
+    }
+    let propre = t.trim_end_matches('{').trim_end();
+    let signature: String = propre.chars().take(140).collect();
+    let prefixe = if indent > 0 { "  " } else { "" };
+    Some(format!("{prefixe}{signature}"))
+}
 /// Lignes renvoyées par fs_read avec debut/fin : 200 par défaut, 400 au plus.
 const LIGNES_PAR_LECTURE: usize = 200;
 const LIGNES_LECTURE_MAX: usize = 400;
@@ -1654,5 +1947,53 @@ mod tests_outils_lecture {
                 "└ code 3".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn fs_glob_code_symboles_et_fs_grep_contexte() {
+        let dir = dossier_test("exploration");
+        fs::create_dir_all(dir.join("src/sous")).unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            "// en-tête\npub struct Moteur {\n    actif: bool,\n}\n\nimpl Moteur {\n    pub async fn demarrer(&self) {}\n}\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/sous/outil.py"), "class Analyseur:\n    def lancer(self):\n        pass\n").unwrap();
+
+        // 1. fs_glob
+        let glob = ToolCall::new("fs_glob".into(), json!({"motif": "**/*.py", "path": dir}), None)
+            .eval(&config_rwx())
+            .unwrap();
+        let fichiers = glob["fichiers"].as_array().unwrap();
+        assert_eq!(fichiers.len(), 1);
+        assert!(fichiers[0].as_str().unwrap().ends_with("src/sous/outil.py"));
+
+        // 2. code_symboles
+        let sym = ToolCall::new("code_symboles".into(), json!({"path": dir}), None)
+            .eval(&config_rwx())
+            .unwrap();
+        let liste = sym["symboles"].as_array().unwrap();
+        let joint = serde_json::to_string(liste).unwrap();
+        assert!(joint.contains("src/lib.rs:2: pub struct Moteur"), "{joint}");
+        assert!(joint.contains("src/lib.rs:6: impl Moteur"), "{joint}");
+        assert!(joint.contains("src/lib.rs:7:   pub async fn demarrer(&self)"), "{joint}");
+        assert!(joint.contains("src/sous/outil.py:1: class Analyseur:"), "{joint}");
+        assert!(joint.contains("src/sous/outil.py:2:   def lancer(self):"), "{joint}");
+
+        // 3. fs_grep avec contexte=1
+        let grep = ToolCall::new(
+            "fs_grep".into(),
+            json!({"motif": "actif: bool", "path": dir.join("src/lib.rs"), "contexte": 1}),
+            None,
+        )
+        .eval(&config_rwx())
+        .unwrap();
+        let res = grep["resultats"].as_array().unwrap();
+        assert_eq!(res.len(), 3, "{res:?}");
+        assert!(res[0].as_str().unwrap().ends_with("-2- pub struct Moteur {"));
+        assert!(res[1].as_str().unwrap().ends_with(":3:     actif: bool,"));
+        assert!(res[2].as_str().unwrap().ends_with("-4- }"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -819,7 +819,7 @@ fn ligne_outil_avec_contexte(result: &crate::function::ToolResult, tour: usize, 
 fn ligne_outil(result: &crate::function::ToolResult) -> String {
     let nom = result.call.name.as_str();
     let arguments = arguments_outil(&result.call.arguments);
-    let cible = ["path", "commande"]
+    let cible = ["path", "commande", "motif"]
         .iter()
         .find_map(|cle| arguments.get(*cle).and_then(|v| v.as_str()))
         .unwrap_or_default();
@@ -852,6 +852,30 @@ fn ligne_outil(result: &crate::function::ToolResult) -> String {
                 .map(|liste| liste.len())
                 .unwrap_or_default();
             format!("{entete} → {entrees} entrées")
+        }
+        "fs_grep" => {
+            let n = sortie
+                .get("correspondances")
+                .and_then(|v| v.as_u64())
+                .or_else(|| sortie.get("resultats").and_then(|v| v.as_array()).map(|a| a.len() as u64))
+                .unwrap_or_default();
+            format!("{entete} → {n} résultat(s)")
+        }
+        "fs_glob" => {
+            let n = sortie
+                .get("fichiers")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or_default();
+            format!("{entete} → {n} fichier(s)")
+        }
+        "code_symboles" => {
+            let n = sortie
+                .get("symboles")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or_default();
+            format!("{entete} → {n} symbole(s)")
         }
         _ => format!("{entete} → ok"),
     }

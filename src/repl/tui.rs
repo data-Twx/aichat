@@ -91,7 +91,12 @@ fn permission_en_clair(niveau: &str) -> (&'static str, Color) {
 
 /// Vrai si la liste `use_tools` ne contient que des outils intégrés de lecture.
 fn outils_en_lecture(outils: &str) -> bool {
-    outils.split(',').map(str::trim).all(|outil| matches!(outil, "" | "fs_read" | "fs_list" | "todo"))
+    outils.split(',').map(str::trim).all(|outil| {
+        matches!(
+            outil,
+            "" | "fs_read" | "fs_list" | "fs_grep" | "fs_glob" | "code_symboles" | "git_lire" | "todo"
+        )
+    })
 }
 
 /// Dossier courant, avec `~` pour le dossier personnel.
