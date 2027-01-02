@@ -5,7 +5,6 @@ edition = "2021"
 authors = ["sigoden <sigoden@gmail.com>"]
 description = "AIChat Code — fork français d’AIChat 0.30.0, TUI et agents de développement"
 license = "MIT OR Apache-2.0"
-homepage = "https://github.com/data-Twx/aichat"
 repository = "https://github.com/data-Twx/aichat"
 categories = ["command-line-utilities"]
 keywords = ["chatgpt", "llm", "cli", "ai", "repl"]

@@ -301,7 +301,7 @@ impl Rag {
     ) -> Result<(String, Vec<DocumentId>)> {
         let ret = abortable_run_with_spinner(
             self.hybird_search(text, top_k, rerank_model),
-            "Searching",
+            "Recherche",
             abort_signal,
         )
         .await;
@@ -499,7 +499,7 @@ impl Rag {
             bail!("Aucun fichier RAG");
         }
 
-        progress(&spinner, "Building store".into());
+        progress(&spinner, "Construction de l’index".into());
         self.hnsw = self.data.build_hnsw();
         self.bm25 = self.data.build_bm25();
 

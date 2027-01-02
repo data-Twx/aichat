@@ -196,10 +196,6 @@ impl Input {
         self.continue_output = Some(output);
     }
 
-    pub fn resume_hint(&self) -> Option<&str> {
-        self.resume_hint.as_deref()
-    }
-
     pub fn set_resume_hint(&mut self, hint: String) {
         self.resume_hint = Some(hint);
     }
