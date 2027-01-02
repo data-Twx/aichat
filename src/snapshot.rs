@@ -8,11 +8,17 @@ use anyhow::{bail, Result};
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
 };
 
 /// Nombre maximal de points de retour conservés en mémoire.
 const PROFONDEUR_MAX: usize = 20;
+
+/// Identifiant monotone du tour de demande utilisateur en cours (pour `.undo tour`).
+static TOUR_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
 
 struct Point {
     /// Répertoire où s’exécute Git (celui du fichier écrit).
@@ -21,9 +27,16 @@ struct Point {
     rev: String,
     /// Fichier créé par l’écriture : il sera supprimé à l’annulation.
     cree: Option<PathBuf>,
+    /// Identifiant du tour utilisateur pendant lequel l’écriture a eu lieu.
+    tour: u64,
 }
 
 static PILE: Mutex<Vec<Point>> = Mutex::new(Vec::new());
+
+/// Marque le début d’un nouveau tour utilisateur pour regrouper ses écritures dans `.undo tour`.
+pub fn nouveau_tour() {
+    TOUR_SNAPSHOT.fetch_add(1, Ordering::Relaxed);
+}
 
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let sortie = Command::new("git")
@@ -68,8 +81,9 @@ pub fn avant_ecriture(chemin: &Path) {
         return;
     };
     let cree = (!chemin.exists()).then(|| chemin.to_path_buf());
+    let tour = TOUR_SNAPSHOT.load(Ordering::Relaxed);
     let mut pile = PILE.lock().unwrap_or_else(|e| e.into_inner());
-    pile.push(Point { dir, rev, cree });
+    pile.push(Point { dir, rev, cree, tour });
     if pile.len() > PROFONDEUR_MAX {
         pile.remove(0);
     }
@@ -78,6 +92,15 @@ pub fn avant_ecriture(chemin: &Path) {
 /// Nombre de points de retour disponibles.
 pub fn nombre() -> usize {
     PILE.lock().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+/// Commande `.undo` : sans argument annule la dernière écriture ; `.undo tour` annule tout le dernier tour.
+pub fn texte_commande(argument: Option<&str>) -> String {
+    match argument.map(str::trim).filter(|a| !a.is_empty()) {
+        None => annuler_confirme(),
+        Some("tour") => annuler_tour_confirme(),
+        Some(autre) => format!("Sous-commande inconnue : {autre}. Usage : .undo [tour]"),
+    }
 }
 
 /// Revient à l’état enregistré avant la dernière écriture. Demande confirmation.
@@ -96,6 +119,67 @@ pub fn annuler_confirme() -> String {
         Ok(texte) => texte,
         Err(err) => format!("Erreur : {err:#}"),
     }
+}
+
+fn annuler_tour_confirme() -> String {
+    let nb_tour = {
+        let pile = PILE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dernier) = pile.last() else {
+            return "Rien à annuler : aucune écriture d’outil enregistrée dans un dépôt Git.".to_string();
+        };
+        let cible = dernier.tour;
+        pile.iter().rev().take_while(|p| p.tour == cible && p.dir == dernier.dir).count()
+    };
+    let question = format!(
+        "Annuler toutes les écritures du dernier tour de l’agent ({nb_tour} écriture(s)) ?"
+    );
+    if !crate::function::confirmer(&question) {
+        return "Annulation refusée.".to_string();
+    }
+    match annuler_dernier_tour() {
+        Ok(texte) => texte,
+        Err(err) => format!("Erreur : {err:#}"),
+    }
+}
+
+fn annuler_dernier_tour() -> Result<String> {
+    let points = {
+        let mut pile = PILE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dernier) = pile.last() else {
+            return Ok("Rien à annuler.".to_string());
+        };
+        let cible = dernier.tour;
+        let dossier = dernier.dir.clone();
+        let mut lot = vec![];
+        while pile.last().is_some_and(|p| p.tour == cible && p.dir == dossier) {
+            if let Some(p) = pile.pop() {
+                lot.push(p);
+            }
+        }
+        lot
+    };
+    let nb = points.len();
+    let plus_ancien = points.last().expect("au moins un point");
+    let restauration = Command::new("git")
+        .current_dir(&plus_ancien.dir)
+        .args(["checkout", &plus_ancien.rev, "--", ":/"])
+        .status()?;
+    if !restauration.success() {
+        bail!("Git n’a pas pu restaurer l’état {}", plus_ancien.rev);
+    }
+    let mut texte = format!(
+        "✓ Tour annulé ({nb} écriture(s), retour à {}).",
+        &plus_ancien.rev[..plus_ancien.rev.len().min(8)]
+    );
+    for point in &points {
+        if let Some(cree) = &point.cree {
+            if cree.exists() {
+                std::fs::remove_file(cree)?;
+                texte.push_str(&format!("\n✓ Fichier créé supprimé : {}", cree.display()));
+            }
+        }
+    }
+    Ok(texte)
 }
 
 fn annuler() -> Result<String> {
@@ -215,6 +299,18 @@ mod tests {
         // Seconde annulation : a.txt revient à v1.
         annuler().unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1");
+
+        // Annulation d’un tour complet (2 écritures regroupées dans le même tour).
+        nouveau_tour();
+        avant_ecriture(&a);
+        std::fs::write(&a, "v3").unwrap();
+        let c = dir.join("c.txt");
+        avant_ecriture(&c);
+        std::fs::write(&c, "cree_tour").unwrap();
+        annuler_dernier_tour().unwrap();
+        assert!(!c.exists());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1");
+
         let _ = std::fs::remove_dir_all(&dir_temp);
     }
 

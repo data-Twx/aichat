@@ -439,6 +439,7 @@ pub fn is_builtin_tool(name: &str) -> bool {
         "fs_read"
             | "fs_write"
             | "fs_edit"
+            | "fs_multi_edit"
             | "fs_list"
             | "fs_grep"
             | "fs_glob"
@@ -520,6 +521,55 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
                 ],
                 &["path", "old", "new"],
             ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "fs_multi_edit".to_string(),
+            description: "Appliquer plusieurs remplacements dans un même fichier en une seule opération atomique (tout-ou-rien, un seul point .undo et une seule vérification .check).".to_string(),
+            parameters: JsonSchema {
+                type_value: Some("object".to_string()),
+                description: None,
+                properties: Some(IndexMap::from([
+                    (
+                        "path".to_string(),
+                        JsonSchema {
+                            type_value: Some("string".to_string()),
+                            description: Some("Chemin du fichier à modifier".to_string()),
+                            properties: None,
+                            items: None,
+                            any_of: None,
+                            enum_value: None,
+                            default: None,
+                            required: None,
+                        },
+                    ),
+                    (
+                        "modifications".to_string(),
+                        JsonSchema {
+                            type_value: Some("array".to_string()),
+                            description: Some("Liste ordonnée d’objets {old, new, toutes}".to_string()),
+                            properties: None,
+                            items: Some(Box::new(schema(
+                                vec![
+                                    ("old", "string", "Texte existant à remplacer"),
+                                    ("new", "string", "Texte de remplacement"),
+                                    ("toutes", "boolean", "Remplacer toutes les occurrences (défaut : false)"),
+                                ],
+                                &["old", "new"],
+                            ))),
+                            any_of: None,
+                            enum_value: None,
+                            default: None,
+                            required: None,
+                        },
+                    ),
+                ])),
+                items: None,
+                any_of: None,
+                enum_value: None,
+                default: None,
+                required: Some(vec!["path".to_string(), "modifications".to_string()]),
+            },
             agent: false,
         },
         FunctionDeclaration {
@@ -692,6 +742,62 @@ fn eval_builtin_tool(
             fs::write(path, &updated)
                 .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
             let mut sortie = json!({"path": path, "replacements": count});
+            if let Some(verification) = crate::check::lancer() {
+                sortie["verification"] = json!(verification);
+            }
+            Ok(sortie)
+        }
+        "fs_multi_edit" => {
+            let path = arg_str(args, "path", name)?;
+            let modifications_val = match args.get("modifications") {
+                Some(Value::Array(arr)) => arr.clone(),
+                Some(Value::String(s)) => serde_json::from_str::<Vec<Value>>(s)
+                    .map_err(|_| anyhow!("'modifications' doit être un tableau JSON d’objets {{old, new}}"))?,
+                _ => bail!("Argument manquant ou invalide : 'modifications' (tableau) pour fs_multi_edit"),
+            };
+            if modifications_val.is_empty() {
+                bail!("'modifications' ne peut pas être vide pour fs_multi_edit");
+            }
+            config.read().perm_guard_write(Path::new(path))?;
+            let mut courant = fs::read_to_string(path)
+                .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
+            let mut total_remplacements = 0usize;
+            for (idx, item) in modifications_val.iter().enumerate() {
+                let numero = idx + 1;
+                let old = item
+                    .get("old")
+                    .or_else(|| item.get("old_text"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow!("Modification #{numero} : champ 'old' manquant"))?;
+                if old.is_empty() {
+                    bail!("Modification #{numero} : 'old' ne peut pas être vide");
+                }
+                let new = item
+                    .get("new")
+                    .or_else(|| item.get("new_text"))
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow!("Modification #{numero} : champ 'new' manquant"))?;
+                let toutes = item.get("toutes").and_then(|v| v.as_bool()).unwrap_or(false);
+                let count = courant.matches(old).count();
+                if count == 0 {
+                    bail!("Modification #{numero} annulée (aucune écriture effectuée) : texte introuvable dans '{path}'");
+                }
+                if count > 1 && !toutes {
+                    bail!(
+                        "Modification #{numero} annulée (aucune écriture effectuée) : le texte apparaît {count} fois dans '{path}' (ajoutez du contexte ou passez toutes=true)."
+                    );
+                }
+                courant = courant.replace(old, new);
+                total_remplacements += count;
+            }
+            crate::snapshot::avant_ecriture(Path::new(path));
+            fs::write(path, &courant)
+                .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
+            let mut sortie = json!({
+                "path": path,
+                "modifications_appliquees": modifications_val.len(),
+                "replacements": total_remplacements,
+            });
             if let Some(verification) = crate::check::lancer() {
                 sortie["verification"] = json!(verification);
             }
@@ -1441,6 +1547,23 @@ fn lire_lignes(path: &str, contenu: &str, debut: Option<u64>, fin: Option<u64>) 
     Ok(sortie)
 }
 
+/// Liste jusqu’à `limite` chemins relatifs du dossier `racine` (sans dossiers générés ni cachés), pour l’autocomplétion `@`.
+pub(crate) fn lister_fichiers_projet(racine: &Path, limite: usize) -> Vec<String> {
+    let mut fichiers = vec![];
+    parcourir_fichiers(racine, 0, &mut |fichier| {
+        let rel = fichier
+            .strip_prefix(racine)
+            .unwrap_or(fichier)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !rel.is_empty() {
+            fichiers.push(rel);
+        }
+        fichiers.len() < limite
+    });
+    fichiers
+}
+
 /// Parcours récursif des fichiers d’un dossier, sans les dossiers générés ni cachés.
 /// `visite` renvoie faux pour arrêter ; la fonction renvoie faux si elle a été arrêtée.
 fn parcourir_fichiers(chemin: &Path, profondeur: usize, visite: &mut dyn FnMut(&Path) -> bool) -> bool {
@@ -1994,6 +2117,55 @@ mod tests_outils_lecture {
         assert!(res[1].as_str().unwrap().ends_with(":3:     actif: bool,"));
         assert!(res[2].as_str().unwrap().ends_with("-4- }"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_multi_edit_est_atomique_tout_ou_rien() {
+        let dir = dossier_test("multi-edit");
+        let fichier = dir.join("code.rs");
+        fs::write(&fichier, "fn un() -> i32 { 1 }\nfn deux() -> i32 { 2 }\n").unwrap();
+
+        // Échec sur la 2e modification -> le fichier sur disque reste strictement inchangé !
+        let err = ToolCall::new(
+            "fs_multi_edit".into(),
+            json!({
+                "path": fichier,
+                "modifications": [
+                    {"old": "fn un() -> i32 { 1 }", "new": "fn un() -> i64 { 1 }"},
+                    {"old": "introuvable", "new": "x"}
+                ]
+            }),
+            None,
+        )
+        .eval(&config_rwx())
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Modification #2"), "{err}");
+        assert_eq!(
+            fs::read_to_string(&fichier).unwrap(),
+            "fn un() -> i32 { 1 }\nfn deux() -> i32 { 2 }\n"
+        );
+
+        // Succès des 2 modifications d'un coup.
+        let out = ToolCall::new(
+            "fs_multi_edit".into(),
+            json!({
+                "path": fichier,
+                "modifications": [
+                    {"old": "fn un() -> i32 { 1 }", "new": "fn un() -> i64 { 1 }"},
+                    {"old": "fn deux() -> i32 { 2 }", "new": "fn deux() -> i64 { 2 }"}
+                ]
+            }),
+            None,
+        )
+        .eval(&config_rwx())
+        .unwrap();
+        assert_eq!(out["modifications_appliquees"], 2);
+        assert_eq!(
+            fs::read_to_string(&fichier).unwrap(),
+            "fn un() -> i64 { 1 }\nfn deux() -> i64 { 2 }\n"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -182,10 +182,10 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 42]> = LazyLock::new(|| {
         ),
         ReplCommand::new(".todo", "Afficher la liste de tâches de l’agent", AssertState::pass()),
         ReplCommand::new(".diff", "Afficher les modifications du dépôt Git courant", AssertState::pass()),
-        ReplCommand::new(".check", "Vérifier après chaque écriture : .check <commande> | off", AssertState::pass()),
+        ReplCommand::new(".check", "Vérifier après chaque écriture : .check auto | <commande> | off", AssertState::pass()),
         ReplCommand::new(
             ".undo",
-            "Annuler la dernière écriture de fichier de l’agent (dépôt Git)",
+            "Annuler la dernière écriture (.undo) ou tout le dernier tour (.undo tour)",
             AssertState::pass(),
         ),
         ReplCommand::new(".exit", "Quitter AIChat", AssertState::pass()),
@@ -263,7 +263,7 @@ pub async fn run_repl_command(
                     }
                 }
             },
-            ".undo" => println!("{}", crate::snapshot::annuler_confirme()),
+            ".undo" => println!("{}", crate::snapshot::texte_commande(args)),
             ".todo" => println!("{}", crate::todo::texte()),
             ".plan" => {
                 let dossier = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -623,6 +623,7 @@ async fn ask_avec_progres(
     }
 
     let _tour_guard = TourEnCoursGuard;
+    crate::snapshot::nouveau_tour();
     let mut files = vec![];
     let mut patinage = SuiviPatinage::default();
     let cwd = std::env::current_dir()
@@ -676,7 +677,7 @@ async fn ask_avec_progres(
                     emettre(&mut files, &progres, ligne);
                 }
             }
-            if matches!(result.call.name.as_str(), "fs_write" | "fs_edit") {
+            if matches!(result.call.name.as_str(), "fs_write" | "fs_edit" | "fs_multi_edit") {
                 if let Some(path) = result.output.get("path").and_then(|path| path.as_str()) {
                     let resume = crate::snapshot::resume_fichier(std::path::Path::new(path))
                         .map(|resume| format!(" ({resume})"))
@@ -785,10 +786,21 @@ fn arguments_outil(arguments: &serde_json::Value) -> serde_json::Value {
     }
 }
 
-/// Aperçu d’un `fs_edit` : texte retiré puis texte ajouté, sans les lignes communes aux bords.
+/// Aperçu d’un `fs_edit` ou `fs_multi_edit` : texte retiré puis texte ajouté, sans les lignes communes aux bords.
 fn apercu_modification(arguments: &serde_json::Value) -> Vec<String> {
-    const LIGNES_MAX: usize = 10;
     let arguments = arguments_outil(arguments);
+    if let Some(mods) = arguments.get("modifications").and_then(|v| v.as_array()) {
+        let mut cumul = vec![];
+        for item in mods.iter().take(4) {
+            cumul.extend(apercu_unitaire(item));
+        }
+        return cumul;
+    }
+    apercu_unitaire(&arguments)
+}
+
+fn apercu_unitaire(arguments: &serde_json::Value) -> Vec<String> {
+    const LIGNES_MAX: usize = 10;
     let lire = |cles: [&str; 3]| cles.iter().find_map(|cle| arguments.get(*cle)).and_then(|v| v.as_str());
     let (Some(avant), Some(apres)) = (lire(["old", "old_text", "search"]), lire(["new", "new_text", "replace"])) else {
         return vec![];
@@ -885,6 +897,13 @@ fn ligne_outil(result: &crate::function::ToolResult) -> String {
                 .map(|a| a.len())
                 .unwrap_or_default();
             format!("{entete} → {n} symbole(s)")
+        }
+        "fs_multi_edit" => {
+            let n = sortie
+                .get("modifications_appliquees")
+                .and_then(|v| v.as_u64())
+                .unwrap_or_default();
+            format!("{entete} → {n} modification(s)")
         }
         _ => format!("{entete} → ok"),
     }
@@ -1535,9 +1554,12 @@ mod tests_bout_en_bout {
             assert!(outils_analyst.contains(&"fs_read"));
             assert!(outils_analyst.contains(&"fs_list"));
             assert!(outils_analyst.contains(&"fs_grep"));
+            assert!(outils_analyst.contains(&"fs_glob"));
+            assert!(outils_analyst.contains(&"code_symboles"));
             assert!(outils_analyst.contains(&"git_lire"));
             assert!(!outils_analyst.contains(&"cmd_run"));
             assert!(!outils_analyst.contains(&"fs_edit"));
+            assert!(!outils_analyst.contains(&"fs_multi_edit"));
 
             // Requête 2 (retour des 3 outils à analyst) : résultats réels présents.
             let messages_r2 = serde_json::to_string(&vues[1]["messages"]).unwrap();
@@ -1560,6 +1582,7 @@ mod tests_bout_en_bout {
                 .collect();
             assert!(outils_code.contains(&"cmd_run"));
             assert!(outils_code.contains(&"fs_edit"));
+            assert!(outils_code.contains(&"fs_multi_edit"));
         }
 
         serveur.abort();

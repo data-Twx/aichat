@@ -248,22 +248,157 @@ fn vue_avec_direct(history: &[String], live: &Option<String>) -> Vec<String> {
     vue
 }
 
-/// Commandes proposées tant que la saisie commence par un point sans espace.
-/// Toute la liste est gardée ; le menu défile pour suivre la sélection.
+/// Commandes `.xxx` ou fichiers `@chemin` proposés pendant la saisie.
 fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) -> Vec<(String, String)> {
-    if !input.starts_with('.') || input.contains(char::is_whitespace) {
-        return vec![];
+    if input.starts_with('.') && !input.contains(char::is_whitespace) {
+        return completer
+            .complete(input, input.len())
+            .into_iter()
+            .map(|suggestion| {
+                (
+                    suggestion.value.trim_end().to_string(),
+                    suggestion.description.unwrap_or_default(),
+                )
+            })
+            .collect();
     }
-    completer
-        .complete(input, input.len())
+    if let Some((_, fragment)) = dernier_mot_arobase(input) {
+        if let Ok(dossier) = std::env::current_dir() {
+            return completer_fichiers_arobase(&dossier, fragment);
+        }
+    }
+    vec![]
+}
+
+/// Si la saisie se termine par `@fragment` (sans espace ni `:`), renvoie l’indice d’octet de `@` et `fragment`.
+fn dernier_mot_arobase(input: &str) -> Option<(usize, &str)> {
+    let pos = input.rfind('@')?;
+    if pos > 0 {
+        let precedent = input[..pos].chars().next_back()?;
+        if !precedent.is_whitespace() {
+            return None;
+        }
+    }
+    let fragment = &input[pos + 1..];
+    if fragment.contains(char::is_whitespace) || fragment.contains(':') {
+        return None;
+    }
+    Some((pos, fragment))
+}
+
+fn completer_fichiers_arobase(racine: &Path, fragment: &str) -> Vec<(String, String)> {
+    let cible = fragment.to_lowercase();
+    let mut fichiers = crate::function::lister_fichiers_projet(racine, 300);
+    fichiers.retain(|f| f.to_lowercase().contains(&cible));
+    fichiers.sort_by_key(|f| {
+        let fl = f.to_lowercase();
+        let nom = fl.rsplit('/').next().unwrap_or(&fl);
+        let rang = if fl.starts_with(&cible) || nom.starts_with(&cible) { 0 } else { 1 };
+        (rang, f.len(), f.clone())
+    });
+    fichiers
         .into_iter()
-        .map(|suggestion| {
-            (
-                suggestion.value.trim_end().to_string(),
-                suggestion.description.unwrap_or_default(),
-            )
-        })
+        .take(15)
+        .map(|f| (format!("@{f}"), "Joindre ce fichier (ou @chemin:debut-fin)".to_string()))
         .collect()
+}
+
+/// Remplace le fragment `@…` final de `input` par la suggestion choisie (`@chemin `).
+fn remplacer_mention_arobase(input: &str, choix: &str) -> String {
+    match dernier_mot_arobase(input) {
+        Some((pos, _)) => format!("{}{choix} ", &input[..pos]),
+        None => format!("{input} {choix} "),
+    }
+}
+
+/// Joint en annexe les extraits numérotés de chaque `@chemin` ou `@chemin:debut-fin` valide trouvé dans `texte`.
+fn enrichir_mentions_arobase(config: &GlobalConfig, texte: &str, racine: &Path) -> (String, Vec<String>) {
+    const LIGNES_JOINTES_MAX: usize = 200;
+    let mut annexes = vec![];
+    let mut resumes = vec![];
+    let mut vus = std::collections::HashSet::new();
+
+    for brut in texte.split_whitespace() {
+        let Some(jeton) = brut.strip_prefix('@') else {
+            continue;
+        };
+        let jeton = jeton.trim_end_matches([',', ';', '.', ')', ']', '?', '!']);
+        if jeton.is_empty() || !vus.insert(jeton.to_string()) {
+            continue;
+        }
+        let (chemin_str, plage) = match jeton.split_once(':') {
+            Some((c, p)) => (c, parser_plage_mention(p)),
+            None => (jeton, None),
+        };
+        let chemin_rel = Path::new(chemin_str);
+        if chemin_rel.is_absolute()
+            || chemin_rel
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            continue;
+        }
+        let cible = racine.join(chemin_rel);
+        if !cible.is_file() || config.read().perm_guard_read(&cible).is_err() {
+            continue;
+        }
+        let Ok(contenu) = std::fs::read_to_string(&cible) else {
+            continue;
+        };
+        if contenu.contains('\0') {
+            continue;
+        }
+        let toutes: Vec<&str> = contenu.lines().collect();
+        let total = toutes.len();
+        if total == 0 {
+            annexes.push(format!("--- Fichier joint : {chemin_str} (vide) ---"));
+            resumes.push(format!("📎 joint : {chemin_str} (vide)"));
+            continue;
+        }
+        let (deb, fin) = match plage {
+            Some((d, f)) => {
+                let d = d.max(1).min(total);
+                let f = f.max(d).min(total).min(d + LIGNES_JOINTES_MAX - 1);
+                (d, f)
+            }
+            None => (1, total.min(LIGNES_JOINTES_MAX)),
+        };
+        let numerote = toutes[deb - 1..fin]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!("{}: {l}", deb + i))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let note_tronque = if fin < total && plage.is_none() {
+            format!(" (tronqué à {fin}/{total} lignes)")
+        } else {
+            String::new()
+        };
+        annexes.push(format!(
+            "--- Fichier joint : {chemin_str} (lignes {deb}-{fin} sur {total}) ---\n{numerote}"
+        ));
+        resumes.push(format!("📎 joint : {chemin_str} (lignes {deb}-{fin}{note_tronque})"));
+    }
+
+    if annexes.is_empty() {
+        (texte.to_string(), resumes)
+    } else {
+        (
+            format!("{texte}\n\n# Contexte joint par l’utilisateur (@fichier)\n{}", annexes.join("\n\n")),
+            resumes,
+        )
+    }
+}
+
+fn parser_plage_mention(spec: &str) -> Option<(usize, usize)> {
+    if let Some((a, b)) = spec.split_once('-') {
+        let deb = a.parse::<usize>().ok()?;
+        let fin = b.parse::<usize>().ok()?;
+        Some((deb, fin))
+    } else {
+        let ligne = spec.parse::<usize>().ok()?;
+        Some((ligne, ligne))
+    }
 }
 
 /// Pour l’accueil (rendu crossterm dédié) : entrer sur l’écran alternatif.
@@ -1044,6 +1179,7 @@ pub async fn run_tui(
             avis = None;
             let echap_precedent = dernier_echap.take();
             if !menu.is_empty() {
+                let est_mention = menu[menu_sel].0.starts_with('@');
                 match key.code {
                     KeyCode::Up => {
                         menu_sel = (menu_sel + menu.len() - 1) % menu.len();
@@ -1054,7 +1190,12 @@ pub async fn run_tui(
                         continue;
                     }
                     KeyCode::Tab => {
-                        saisie.definir(format!("{} ", menu[menu_sel].0));
+                        if est_mention {
+                            let nouveau = remplacer_mention_arobase(saisie.texte(), &menu[menu_sel].0);
+                            saisie.definir(nouveau);
+                        } else {
+                            saisie.definir(format!("{} ", menu[menu_sel].0));
+                        }
                         continue;
                     }
                     KeyCode::Esc => {
@@ -1062,6 +1203,11 @@ pub async fn run_tui(
                         continue;
                     }
                     KeyCode::Enter if key.modifiers.is_empty() => {
+                        if est_mention {
+                            let nouveau = remplacer_mention_arobase(saisie.texte(), &menu[menu_sel].0);
+                            saisie.definir(nouveau);
+                            continue;
+                        }
                         saisie.definir(menu[menu_sel].0.clone());
                     }
                     _ => {}
@@ -1234,7 +1380,10 @@ pub async fn run_tui(
                                 })
                             }
                             ".perm" => Some(config.read().perm_info()),
-                            ".undo" => Some(crate::snapshot::annuler_confirme()),
+                            _ if trimmed == ".undo" || trimmed.starts_with(".undo ") => {
+                                let args = trimmed.strip_prefix(".undo").map(str::trim).filter(|v| !v.is_empty());
+                                Some(crate::snapshot::texte_commande(args))
+                            }
                             ".todo" => Some(crate::todo::texte()),
                             _ if trimmed == ".plan" || trimmed.starts_with(".plan ") => {
                                 let args = trimmed.strip_prefix(".plan").map(str::trim).filter(|v| !v.is_empty());
@@ -1289,7 +1438,10 @@ pub async fn run_tui(
                     }
                     abort_signal.reset();
                     crate::function::reinitialiser_interruption();
-                    let input_obj = Input::from_str(config, &line, None);
+                    let dossier_courant = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                    let (texte_envoye, joints) = enrichir_mentions_arobase(config, &line, &dossier_courant);
+                    history.extend(joints);
+                    let input_obj = Input::from_str(config, &texte_envoye, None);
                     let streamed = input_obj.stream();
                     let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<Progres>();
                     crate::utils::SPINNER_MUET.store(true, Ordering::Relaxed);
@@ -1479,6 +1631,38 @@ mod tests {
     #[test]
     fn une_demande_sur_plusieurs_lignes_garde_son_auteur() {
         assert_eq!(lignes_vous("a\nb"), vec!["vous> a", "vous> b"]);
+    }
+
+    #[test]
+    fn mentions_arobase_autocompletion_et_expansion_plage() {
+        use parking_lot::RwLock;
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!("aichat-arobase-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/moteur.rs"), "un\ndeux\ntrois\nquatre\n").unwrap();
+
+        assert_eq!(dernier_mot_arobase("explique @src/mo"), Some((9, "src/mo")));
+        assert_eq!(dernier_mot_arobase("email a@b.fr"), None);
+        assert_eq!(
+            remplacer_mention_arobase("explique @src/mo", "@src/moteur.rs"),
+            "explique @src/moteur.rs "
+        );
+        let suggestions = completer_fichiers_arobase(&dir, "mot");
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].0, "@src/moteur.rs");
+
+        let mut cfg = Config::default();
+        cfg.perm_level = "rwx-".to_string();
+        let config: GlobalConfig = Arc::new(RwLock::new(cfg));
+        let (enrichi, joints) =
+            enrichir_mentions_arobase(&config, "Regarde @src/moteur.rs:2-3 et @../secret", &dir);
+        assert_eq!(joints, vec!["📎 joint : src/moteur.rs (lignes 2-3)"]);
+        assert!(enrichi.contains("2: deux\n3: trois"), "{enrichi}");
+        assert!(!enrichi.contains("1: un"), "{enrichi}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

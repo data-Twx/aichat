@@ -22,6 +22,11 @@ Document destiné à l'agent OpenCode qui travaille sur ce dépôt. Il résume l
 | `ca7eef6` | Sortie en direct de `cmd_run` côté agent et arrêt de tout le groupe de processus Unix. |
 | `125086d` | Transmission automatique du rapport vérifié de `analyst` à `code` (`build`) et `plan`. |
 | `43be7a8` | Suppression du code mort de l'ancien REPL reedline (0 avertissement de compilation). |
+| `82f50a8` | Tests de bout en bout Rust intégrés au dépôt (faux serveur OpenAI SSE + `TestBackend` ratatui). |
+| `cf695b6` | Rattrapage d'outils en texte (modèles locaux), anti-patinage, élagage des vieilles sorties et `.mcp` à chaud. |
+| `6443c29` | Outils d'analyse `code_symboles`, `fs_glob` et paramètre `contexte` dans `fs_grep`. |
+| `c20a5b5` | Pont `plan` → `.todo`, vérification des citations de `plan`, relais vers `build` et commande `.plan`. |
+| Dernier lot | `fs_multi_edit` atomique, `.check auto` + erreurs compilateur structurées, `.undo tour` et `@fichier` dans le TUI. |
 
 Les lots antérieurs (TUI sur ratatui, sélection de texte à la souris, Tab pour changer d'agent, `.todo`, `.copy`, `.undo`, barre d'état « tour n/40 », etc.) sont décrits dans `README.md` et dans l'historique Git.
 
@@ -80,8 +85,8 @@ Les lots antérieurs (TUI sur ratatui, sélection de texte à la souris, Tab pou
 
 ## Vérification
 
-- `cargo test --locked --offline` : 92 tests, tous verts (dont tests de bout en bout Rust avec faux serveur OpenAI SSE et `TestBackend` ratatui de 18×8 à 160×50).
-- Build : 0 avertissement (`43be7a8`).
+- `cargo test --locked --offline` : 100 tests, tous verts (dont tests de bout en bout Rust avec faux serveur OpenAI SSE et `TestBackend` ratatui de 18×8 à 160×50).
+- Build : 0 avertissement.
 - `cargo clean` exécuté systématiquement après compilation conformément à `AGENTS.md`.
 
 ## Ce qui reste soumis à décision de Julien
