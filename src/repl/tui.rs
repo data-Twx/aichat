@@ -6,20 +6,23 @@ use unicode_width::UnicodeWidthChar;
 
 use anyhow::Result;
 use crossterm::{
-    cursor::{Hide, MoveTo, Show},
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode,
         KeyEventKind, KeyModifiers, MouseEventKind,
     },
-    execute, queue,
-    style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
-    terminal::{
-        self, BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen,
-        LeaveAlternateScreen,
-    },
+    execute,
+    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders, Paragraph},
+    Frame, Terminal,
 };
 use reedline::Completer;
-use std::io::{stdout, Write};
+use std::io::{stdout, Stdout};
 use std::path::{Path, PathBuf};
 
 fn wrap_line(line: &str, width: usize) -> Vec<String> {
@@ -65,11 +68,11 @@ fn history_color(line: &str) -> Color {
     } else if line.starts_with("🧠") {
         Color::Magenta
     } else if line.starts_with('▏') {
-        Color::DarkGrey
+        Color::DarkGray
     } else if line.starts_with('│') {
         Color::Yellow
     } else if line.starts_with('┌') || line.starts_with('└') {
-        Color::DarkGrey
+        Color::DarkGray
     } else {
         Color::Reset
     }
@@ -214,99 +217,28 @@ fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) ->
         .collect()
 }
 
-/// Cellule de l’écran : caractère, couleur et style inverse.
-#[derive(Clone, PartialEq)]
-struct Cellule {
-    c: char,
-    couleur: Color,
-    inverse: bool,
+/// Style de premier plan accentué (respecte NO_COLOR).
+fn style_couleur(couleur: Color) -> Style {
+    Style::default().fg(accent(couleur))
 }
 
-/// Écran construit en mémoire ; seules les lignes modifiées sont envoyées au terminal.
-#[derive(Clone, PartialEq)]
-struct Ecran {
-    largeur: usize,
-    hauteur: usize,
-    cellules: Vec<Cellule>,
+/// Fenêtre encadrée façon OpenCode : bordure arrondie et titre dans la bordure haute.
+fn bloc(titre: &str, couleur: Color) -> Block<'static> {
+    let style = style_couleur(couleur);
+    Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(style)
+        .title(Line::from(Span::styled(format!("─ {titre} "), style)))
 }
 
-/// Dernière image envoyée : sert à n’envoyer que les lignes qui changent (pas de clignotement).
-static PRECEDENT: std::sync::Mutex<Option<Ecran>> = std::sync::Mutex::new(None);
-
-fn invalider_image() {
-    if let Ok(mut precedent) = PRECEDENT.lock() {
-        *precedent = None;
-    }
-}
-
-impl Ecran {
-    fn nouveau(largeur: usize, hauteur: usize) -> Self {
-        let vide = Cellule { c: ' ', couleur: Color::Reset, inverse: false };
-        Self { largeur, hauteur, cellules: vec![vide; largeur * hauteur] }
-    }
-
-    fn ecrire(&mut self, x: usize, y: usize, texte: &str, couleur: Color) {
-        self.ecrire_style(x, y, texte, couleur, false);
-    }
-
-    fn ecrire_style(&mut self, x: usize, y: usize, texte: &str, couleur: Color, inverse: bool) {
-        if y >= self.hauteur {
-            return;
-        }
-        let mut colonne = x;
-        for ch in texte.chars() {
-            let largeur = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-            if largeur == 0 {
-                continue;
-            }
-            if colonne + largeur > self.largeur {
-                break;
-            }
-            let index = y * self.largeur + colonne;
-            self.cellules[index] = Cellule { c: ch, couleur, inverse };
-            if largeur == 2 && colonne + 1 < self.largeur {
-                self.cellules[index + 1] = Cellule { c: '\0', couleur, inverse };
-            }
-            colonne += largeur;
-        }
-    }
-
-    /// Envoie au terminal les lignes différentes de l’image précédente (tout l’écran si la taille change).
-    fn afficher(&self, out: &mut std::io::Stdout, precedent: Option<&Ecran>) -> Result<()> {
-        let complet = precedent.map_or(true, |p| p.largeur != self.largeur || p.hauteur != self.hauteur);
-        if complet {
-            queue!(out, Clear(ClearType::All))?;
-        }
-        for y in 0..self.hauteur {
-            let ligne = &self.cellules[y * self.largeur..(y + 1) * self.largeur];
-            if !complet {
-                if let Some(p) = precedent {
-                    if &p.cellules[y * self.largeur..(y + 1) * self.largeur] == ligne {
-                        continue;
-                    }
-                }
-            }
-            queue!(out, MoveTo(0, y as u16))?;
-            let mut i = 0;
-            while i < ligne.len() {
-                let cellule = &ligne[i];
-                let mut fin = i;
-                let mut texte = String::new();
-                while fin < ligne.len() && ligne[fin].couleur == cellule.couleur && ligne[fin].inverse == cellule.inverse {
-                    if ligne[fin].c != '\0' {
-                        texte.push(ligne[fin].c);
-                    }
-                    fin += 1;
-                }
-                queue!(out, SetForegroundColor(accent(cellule.couleur)))?;
-                if cellule.inverse {
-                    queue!(out, SetAttribute(Attribute::Reverse))?;
-                }
-                queue!(out, Print(texte), SetAttribute(Attribute::Reset), ResetColor)?;
-                i = fin;
-            }
-        }
-        Ok(())
+/// Zone intérieure d’un cadre (sans les bordures).
+fn interieur(zone: Rect) -> Rect {
+    Rect {
+        x: zone.x + 1,
+        y: zone.y + 1,
+        width: zone.width.saturating_sub(2),
+        height: zone.height.saturating_sub(2),
     }
 }
 
@@ -317,48 +249,213 @@ fn remplir_ligne(texte: &str, largeur: usize) -> String {
     format!("{texte}{}", " ".repeat(manque))
 }
 
-fn draw(
-    out: &mut std::io::Stdout,
+/// Pour l’accueil (rendu crossterm dédié) : entrer sur l’écran alternatif.
+pub(super) fn enter_screen(out: &mut Stdout) -> Result<()> {
+    terminal::enable_raw_mode()?;
+    if let Err(err) = execute!(
+        out,
+        EnterAlternateScreen,
+        crossterm::cursor::Hide,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    ) {
+        let _ = terminal::disable_raw_mode();
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+/// Pour l’accueil : quitter l’écran alternatif et rendre le terminal au REPL.
+pub(super) fn leave_screen(out: &mut Stdout) -> Result<()> {
+    let screen = execute!(
+        out,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show,
+        crossterm::style::ResetColor
+    );
+    let raw = terminal::disable_raw_mode();
+    screen?;
+    raw?;
+    Ok(())
+}
+
+/// Terminal du TUI, construit sur ratatui (backend crossterm).
+struct Tui {
+    terminal: Terminal<CrosstermBackend<Stdout>>,
+}
+
+impl Tui {
+    fn enter() -> Result<Self> {
+        if !*IS_STDOUT_TERMINAL {
+            bail!("Aucun TTY pour le TUI");
+        }
+        terminal::enable_raw_mode()?;
+        let mut out = stdout();
+        if let Err(err) = execute!(
+            out,
+            EnterAlternateScreen,
+            crossterm::cursor::Hide,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        ) {
+            let _ = terminal::disable_raw_mode();
+            return Err(err.into());
+        }
+        let mut terminal = Terminal::new(CrosstermBackend::new(out))?;
+        terminal.clear()?;
+        Ok(Self { terminal })
+    }
+
+    /// Rend la main au terminal (invite externe, sortie) ; l’écran alternatif est conservé.
+    fn pause(&mut self) -> Result<()> {
+        execute!(
+            self.terminal.backend_mut(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            crossterm::cursor::Show,
+            crossterm::style::ResetColor
+        )?;
+        terminal::disable_raw_mode()?;
+        Ok(())
+    }
+
+    /// Efface l’écran pour une invite externe (inquire) hors du rendu ratatui.
+    fn effacer(&mut self) -> Result<()> {
+        execute!(
+            self.terminal.backend_mut(),
+            Clear(ClearType::All),
+            crossterm::cursor::MoveTo(0, 0)
+        )?;
+        Ok(())
+    }
+
+    /// Reprend le plein écran après pause et force un redessin complet.
+    fn resume(&mut self) -> Result<()> {
+        terminal::enable_raw_mode()?;
+        execute!(
+            self.terminal.backend_mut(),
+            crossterm::cursor::Hide,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )?;
+        self.terminal.clear()?;
+        Ok(())
+    }
+
+    fn leave(&mut self) -> Result<()> {
+        let screen = execute!(
+            self.terminal.backend_mut(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show,
+            crossterm::style::ResetColor
+        );
+        let raw = terminal::disable_raw_mode();
+        screen?;
+        raw?;
+        Ok(())
+    }
+
+    fn draw(
+        &mut self,
+        config: &GlobalConfig,
+        history: &[String],
+        input: &str,
+        scroll: &mut usize,
+        menu: &[(String, String)],
+        menu_sel: usize,
+    ) -> Result<()> {
+        self.terminal.draw(|frame| {
+            render(frame, config, history, input, scroll, menu, menu_sel);
+        })?;
+        Ok(())
+    }
+}
+
+/// Dessine toute l’interface dans le tampon ratatui (diff minimal, pas de clignotement).
+fn render(
+    frame: &mut Frame,
     config: &GlobalConfig,
     history: &[String],
     input: &str,
     scroll: &mut usize,
     menu: &[(String, String)],
     menu_sel: usize,
-) -> Result<()> {
-    let (width, height) = terminal::size()?;
-    let width = (width as usize).saturating_sub(1);
-    let height = height as usize;
+) {
+    let zone = frame.area();
+    let width = zone.width as usize;
+    let height = zone.height as usize;
     if height < 10 || width < 10 {
-        queue!(out, Clear(ClearType::All), MoveTo(0, 0), Print("> Terminal trop petit pour le TUI"))?;
-        out.flush()?;
-        invalider_image();
-        return Ok(());
+        frame.render_widget(Paragraph::new("> Terminal trop petit pour le TUI"), zone);
+        return;
     }
-    let mut e = Ecran::nouveau(width, height);
-    e.ecrire(0, 0, &truncate(&header_line(config), width), Color::Cyan);
+    let menu_rows = menu.len().min(height.saturating_sub(10));
+    let chunks = Layout::vertical([
+        Constraint::Length(1), // en-tête
+        Constraint::Length(1), // onglets
+        Constraint::Min(4),    // corps
+        Constraint::Length(menu_rows as u16),
+        Constraint::Length(4), // saisie
+        Constraint::Length(1), // pied de page
+    ])
+    .split(zone);
+    let (header_area, tabs_area, body_area, menu_area, saisie_area, footer_area) =
+        (chunks[0], chunks[1], chunks[2], chunks[3], chunks[4], chunks[5]);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate(&header_line(config), width),
+            style_couleur(Color::Cyan),
+        ))),
+        header_area,
+    );
     let (tabs, saved_sessions) = {
         let cfg = config.read();
         let saved = tui_session_names(config);
         let active = cfg.session.as_ref().map(|session| session.name().to_string());
         let mut tabs = format!("  {} 0 · Sans session ", if active.is_none() { "●" } else { "○" });
         for (index, name) in saved.iter().take(9).enumerate() {
-            tabs.push_str(&format!("  {} {} · {} ", if active.as_deref() == Some(name.as_str()) { "●" } else { "○" }, index + 1, name));
+            tabs.push_str(&format!(
+                "  {} {} · {} ",
+                if active.as_deref() == Some(name.as_str()) { "●" } else { "○" },
+                index + 1,
+                name
+            ));
         }
         (tabs, saved)
     };
-    e.ecrire(0, 1, &truncate(&tabs, width), Color::Green);
-    e.ecrire(0, 2, &"─".repeat(width), Color::DarkGrey);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate(&tabs, width),
+            style_couleur(Color::Green),
+        ))),
+        tabs_area,
+    );
 
     let sidebar_width = if width >= 70 { (width / 3).min(32) } else { 0 };
     let panel_width = if width >= 110 { width * 3 / 10 } else { 0 };
     let chat_width = width - sidebar_width - panel_width;
-    // Fenêtres : bordure haute à la ligne 2, bordure basse à height-6, contenu entre les deux.
-    let (haut, bas) = (2usize, height - 6);
-    let (contenu_haut, contenu_rows) = (haut + 1, bas.saturating_sub(haut + 1));
+    let colonnes = Layout::horizontal([
+        Constraint::Length(sidebar_width as u16),
+        Constraint::Length(chat_width as u16),
+        Constraint::Length(panel_width as u16),
+    ])
+    .split(body_area);
+    let contenu_rows = (body_area.height as usize).saturating_sub(2);
+
     if sidebar_width > 0 {
         let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
-        sidebar.extend(wrap_line(&std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(), sidebar_width.saturating_sub(6)).into_iter().map(|line| format!("  {line}")));
+        sidebar.extend(
+            wrap_line(
+                &std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(),
+                sidebar_width.saturating_sub(6),
+            )
+            .into_iter()
+            .map(|line| format!("  {line}")),
+        );
         sidebar.push(String::new());
         sidebar.push("  RAG INSTALLÉS".to_string());
         let rags = Config::list_rags();
@@ -382,97 +479,148 @@ fn draw(
                 sidebar.push(format!("{} {}. {}", marker, index + 1, name));
             }
         }
-        cadre(&mut e, 0, haut, sidebar_width, bas - haut + 1, "Projet", Color::DarkGrey);
-        for (row, line) in sidebar.iter().take(contenu_rows).enumerate() {
-            let section = line.starts_with("  DOSSIER") || line.starts_with("  RAG ") || line.starts_with("  SESSIONS");
-            let color = if section { Color::Cyan } else if line.contains('●') { Color::Green } else { Color::Reset };
-            e.ecrire(1, contenu_haut + row, &truncate(line, sidebar_width.saturating_sub(3)), color);
-        }
+        frame.render_widget(bloc("Projet", Color::DarkGray), colonnes[0]);
+        let zone = interieur(colonnes[0]);
+        let lignes: Vec<Line> = sidebar
+            .iter()
+            .take(contenu_rows)
+            .map(|line| {
+                let section = line.starts_with("  DOSSIER") || line.starts_with("  RAG ") || line.starts_with("  SESSIONS");
+                let color = if section {
+                    Color::Cyan
+                } else if line.contains('●') {
+                    Color::Green
+                } else {
+                    Color::Reset
+                };
+                Line::from(Span::styled(truncate(line, zone.width as usize), style_couleur(color)))
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lignes), zone);
     }
 
-    // Chat : lignes encadrées, défilement borné à la longueur réelle.
-    let chat_x = sidebar_width;
+    // Chat : défilement borné à la longueur réelle.
     let inner_w = chat_width.saturating_sub(2);
     let mut wrapped: Vec<(String, Color)> = vec![];
     for line in history {
         let color = history_color(line);
-        wrapped.extend(wrap_line(line, inner_w.saturating_sub(2).max(1)).into_iter().map(|part| (format!(" {part}"), color)));
+        wrapped.extend(
+            wrap_line(line, inner_w.saturating_sub(2).max(1))
+                .into_iter()
+                .map(|part| (format!(" {part}"), color)),
+        );
     }
     let max_scroll = wrapped.len().saturating_sub(contenu_rows);
     *scroll = (*scroll).min(max_scroll);
     let end = wrapped.len() - *scroll;
     let start = end.saturating_sub(contenu_rows);
-    let titre_chat = if *scroll > 0 { format!("Conversation · {} plus bas", scroll) } else { "Conversation".to_string() };
-    cadre(&mut e, chat_x, haut, chat_width, bas - haut + 1, &titre_chat, Color::DarkGrey);
-    for (row, (line, color)) in wrapped[start..end].iter().enumerate() {
-        e.ecrire(chat_x + 1, contenu_haut + row, &truncate(line, inner_w), *color);
-    }
+    let titre_chat = if *scroll > 0 {
+        format!("Conversation · {} plus bas", scroll)
+    } else {
+        "Conversation".to_string()
+    };
+    let mut b = bloc(&titre_chat, Color::DarkGray);
     if *scroll > 0 {
         let indice = format!(" ↑ {} lignes au-dessus · Fin : bas ", start);
-        e.ecrire(chat_x + 2, bas, &truncate(&indice, inner_w.saturating_sub(2)), Color::Yellow);
+        b = b.title_bottom(Line::from(Span::styled(indice, style_couleur(Color::Yellow))));
     }
+    frame.render_widget(b, colonnes[1]);
+    let zone_chat = interieur(colonnes[1]);
+    let lignes_chat: Vec<Line> = wrapped[start..end]
+        .iter()
+        .map(|(line, color)| Line::from(Span::styled(truncate(line, inner_w), style_couleur(*color))))
+        .collect();
+    frame.render_widget(Paragraph::new(lignes_chat), zone_chat);
 
     if panel_width > 0 {
-        let x = width - panel_width;
-        cadre(&mut e, x, haut, panel_width, bas - haut + 1, "Activité", Color::DarkGrey);
-        for (row, (line, color)) in lignes_activite(history).iter().take(contenu_rows).enumerate() {
-            e.ecrire(x + 1, contenu_haut + row, &truncate(&format!(" {line}"), panel_width.saturating_sub(3)), *color);
-        }
+        frame.render_widget(bloc("Activité", Color::DarkGray), colonnes[2]);
+        let zone = interieur(colonnes[2]);
+        let lignes: Vec<Line> = lignes_activite(history)
+            .iter()
+            .take(contenu_rows)
+            .map(|(line, color)| {
+                Line::from(Span::styled(
+                    truncate(&format!(" {line}"), zone.width as usize),
+                    style_couleur(*color),
+                ))
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lignes), zone);
     }
 
-    let menu_rows = menu.len().min(height.saturating_sub(10));
-    let debut = (menu_sel + 1).saturating_sub(menu_rows);
-    for (offset, (name, description)) in menu.iter().skip(debut).take(menu_rows).enumerate() {
-        let row = height - 6 - menu_rows + offset;
-        let text = remplir_ligne(&format!("  {name:<14} {description}"), width);
-        e.ecrire_style(0, row, &text, if debut + offset == menu_sel { Color::Reset } else { Color::Cyan }, debut + offset == menu_sel);
+    if menu_rows > 0 {
+        let debut = (menu_sel + 1).saturating_sub(menu_rows);
+        let lignes: Vec<Line> = menu
+            .iter()
+            .skip(debut)
+            .take(menu_rows)
+            .enumerate()
+            .map(|(offset, (name, description))| {
+                let text = remplir_ligne(&format!("  {name:<14} {description}"), width);
+                let style = if debut + offset == menu_sel {
+                    Style::default().add_modifier(Modifier::REVERSED)
+                } else {
+                    style_couleur(Color::Cyan)
+                };
+                Line::from(Span::styled(text, style))
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lignes), menu_area);
     }
 
     // Saisie sur deux lignes : la première pour écrire, la seconde pour modèle et débit.
-    let (saisie_x, saisie_w) = (sidebar_width, chat_width);
-    cadre(&mut e, saisie_x, height - 5, saisie_w, 4, "Saisie", Color::Green);
+    let saisie_x = saisie_area.x as usize;
+    let saisie_w = saisie_area.width as usize;
+    frame.render_widget(bloc("Saisie", Color::Green), saisie_area);
     let inner = saisie_w.saturating_sub(4).max(1);
     let (texte, couleur) = if input.is_empty() {
-        ("› Tapez ou dictez (Hex) · Entrée envoie".to_string(), Color::DarkGrey)
+        ("› Tapez ou dictez (Hex) · Entrée envoie".to_string(), Color::DarkGray)
     } else {
         (format!("› {input}"), Color::Green)
     };
     let visible = wrap_line(&texte, inner).pop().unwrap_or_default();
-    e.ecrire(saisie_x + 2, height - 4, &visible, couleur);
-    let cursor_x = (saisie_x + 2 + unicode_width::UnicodeWidthStr::width(visible.as_str())).min(saisie_x + saisie_w - 2) as u16;
+    let cursor_x = (saisie_x + 2 + unicode_width::UnicodeWidthStr::width(visible.as_str()))
+        .min(saisie_x + saisie_w - 2) as u16;
+    let zone_texte = Rect {
+        x: (saisie_x + 2) as u16,
+        y: saisie_area.y + 1,
+        width: inner as u16,
+        height: 1,
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(visible, style_couleur(couleur)))),
+        zone_texte,
+    );
     let debit = match crate::client::DEBIT_DERNIER.lock().ok().and_then(|d| *d) {
         Some(v) => format!("{v:.1} tok/s (estimé)"),
         None => "— tok/s".to_string(),
     };
     let modele = config.read().current_model().id();
-    e.ecrire(saisie_x + 2, height - 3, &truncate(&format!("{modele}  ·  {debit}"), inner), Color::DarkGrey);
-    e.ecrire(0, height - 1, &truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width), Color::DarkGrey);
+    let zone_infos = Rect {
+        x: (saisie_x + 2) as u16,
+        y: saisie_area.y + 2,
+        width: inner as u16,
+        height: 1,
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate(&format!("{modele}  ·  {debit}"), inner),
+            style_couleur(Color::DarkGray),
+        ))),
+        zone_infos,
+    );
+    frame.set_cursor_position((cursor_x, saisie_area.y + 1));
 
-    // Envoi d’un bloc : seules les lignes modifiées, curseur replacé dans la saisie.
-    queue!(out, BeginSynchronizedUpdate)?;
-    if let Ok(mut precedent) = PRECEDENT.lock() {
-        e.afficher(out, precedent.as_ref())?;
-        *precedent = Some(e);
-    }
-    queue!(out, MoveTo(cursor_x, (height - 4) as u16), Show, EndSynchronizedUpdate)?;
-    out.flush()?;
-    Ok(())
-}
-
-/// Fenêtre à bordure arrondie (╭╮╰╯) avec un titre dans la bordure haute.
-fn cadre(e: &mut Ecran, x: usize, y: usize, w: usize, h: usize, titre: &str, couleur: Color) {
-    if w < 4 || h < 3 {
-        return;
-    }
-    let interieur = w - 2;
-    let entete = truncate(&format!("─ {titre} "), interieur);
-    let reste = interieur.saturating_sub(unicode_width::UnicodeWidthStr::width(entete.as_str()));
-    e.ecrire(x, y, &format!("╭{entete}{}╮", "─".repeat(reste)), couleur);
-    for row in 1..h - 1 {
-        e.ecrire(x, y + row, "│", couleur);
-        e.ecrire(x + w - 1, y + row, "│", couleur);
-    }
-    e.ecrire(x, y + h - 1, &format!("╰{}╯", "─".repeat(interieur)), couleur);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            truncate(
+                "  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter",
+                width,
+            ),
+            style_couleur(Color::DarkGray),
+        ))),
+        footer_area,
+    );
 }
 
 /// Nombre de lignes d’une page pour PgUp/PgDn, selon la hauteur du terminal.
@@ -504,32 +652,6 @@ fn lignes_activite(history: &[String]) -> Vec<(String, Color)> {
     lignes
 }
 
-fn clear_for_prompt(out: &mut std::io::Stdout) -> Result<()> {
-    invalider_image();
-    execute!(out, Clear(ClearType::All), MoveTo(0, 0), ResetColor)?;
-    out.flush()?;
-    Ok(())
-}
-
-pub(super) fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
-    invalider_image();
-    terminal::enable_raw_mode()?;
-    if let Err(err) = execute!(out, EnterAlternateScreen, Hide, EnableMouseCapture, EnableBracketedPaste) {
-        let _ = terminal::disable_raw_mode();
-        return Err(err.into());
-    }
-    Ok(())
-}
-
-pub(super) fn leave_screen(out: &mut std::io::Stdout) -> Result<()> {
-    invalider_image();
-    let screen = execute!(out, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, Show, ResetColor);
-    let raw = terminal::disable_raw_mode();
-    screen?;
-    raw?;
-    Ok(())
-}
-
 async fn switch_by_digit(config: &GlobalConfig, digit: char, history: &mut Vec<String>, scroll: &mut usize) {
     let target = if digit == '0' {
         None
@@ -554,10 +676,7 @@ pub async fn run_tui(
     abort_signal: AbortSignal,
     intro: Vec<String>,
 ) -> Result<()> {
-    if !*IS_STDOUT_TERMINAL {
-        bail!("Aucun TTY pour le TUI");
-    }
-    let mut out = stdout();
+    let mut tui = Tui::enter()?;
     let mut history: Vec<String> = intro;
     history.extend(seed_history(config));
     let mut input = String::new();
@@ -567,7 +686,6 @@ pub async fn run_tui(
     let mut last_input = String::new();
     let mut menu_closed_for: Option<String> = None;
 
-    enter_screen(&mut out)?;
     let result: Result<()> = async {
         loop {
             if last_input != input {
@@ -582,7 +700,7 @@ pub async fn run_tui(
             if menu_sel >= menu.len() {
                 menu_sel = 0;
             }
-            draw(&mut out, config, &history, &input, &mut scroll, &menu, menu_sel)?;
+            tui.draw(config, &history, &input, &mut scroll, &menu, menu_sel)?;
             let key = match event::read()? {
                 Event::Key(key) => key,
                 Event::Mouse(souris) => {
@@ -651,15 +769,13 @@ pub async fn run_tui(
                     input.clear();
                 }
                 KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    clear_for_prompt(&mut out)?;
-                    execute!(out, DisableBracketedPaste, DisableMouseCapture)?;
-                    terminal::disable_raw_mode()?;
+                    tui.pause()?;
+                    tui.effacer()?;
                     let default_name = format!("session-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
                     let chosen = inquire::Text::new("Nom de la nouvelle session :")
                         .with_initial_value(&default_name)
                         .prompt_skippable();
-                    terminal::enable_raw_mode()?;
-                    execute!(out, EnableMouseCapture, EnableBracketedPaste)?;
+                    tui.resume()?;
                     match chosen {
                         Ok(Some(name)) if !name.trim().is_empty() => {
                             match switch_session(config, Some(name.trim())).await {
@@ -675,16 +791,14 @@ pub async fn run_tui(
                     switch_by_digit(config, digit, &mut history, &mut scroll).await;
                 }
                 KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    clear_for_prompt(&mut out)?;
-                    execute!(out, DisableBracketedPaste, DisableMouseCapture)?;
-                    terminal::disable_raw_mode()?;
+                    tui.pause()?;
+                    tui.effacer()?;
                     let mut commands = available_command_names(config);
                     if commands.contains(&".agent") {
                         commands.push(".agent new");
                     }
                     let choice = Select::new("Commandes AIChat :", commands).prompt_skippable();
-                    terminal::enable_raw_mode()?;
-                    execute!(out, EnableMouseCapture, EnableBracketedPaste)?;
+                    tui.resume()?;
                     match choice {
                         Ok(Some(command)) => input = command.to_string(),
                         Ok(None) => {}
@@ -744,14 +858,12 @@ pub async fn run_tui(
                     }
                     if let Some((".codefile", Some(description))) = parse_command(&line) {
                         history.push("Génération des fichiers… Ctrl+C pour interrompre.".into());
-                        draw(&mut out, config, &history, &input, &mut scroll, &[], 0)?;
-                        execute!(out, DisableBracketedPaste, DisableMouseCapture)?;
-                        terminal::disable_raw_mode()?;
+                        tui.draw(config, &history, &input, &mut scroll, &[], 0)?;
+                        tui.pause()?;
                         abort_signal.reset();
                         let result =
                             codefile_generate(config, description, abort_signal.clone()).await;
-                        terminal::enable_raw_mode()?;
-                        execute!(out, EnableMouseCapture, EnableBracketedPaste)?;
+                        tui.resume()?;
                         history.pop();
                         match result {
                             Ok(report) => history.extend(report.lines().map(str::to_owned)),
@@ -824,9 +936,8 @@ pub async fn run_tui(
                             }
                             continue;
                         }
-                        clear_for_prompt(&mut out)?;
-                        execute!(out, DisableBracketedPaste, DisableMouseCapture)?;
-                        terminal::disable_raw_mode()?;
+                        tui.pause()?;
+                        tui.effacer()?;
                         abort_signal.reset();
                         let before_session = config
                             .read()
@@ -834,8 +945,7 @@ pub async fn run_tui(
                             .as_ref()
                             .map(|session| session.name().to_string());
                         let result = run_repl_command(config, abort_signal.clone(), &line).await;
-                        terminal::enable_raw_mode()?;
-                        execute!(out, EnableMouseCapture, EnableBracketedPaste)?;
+                        tui.resume()?;
                         match result {
                             Ok(true) => break,
                             Ok(false) => {
@@ -855,11 +965,10 @@ pub async fn run_tui(
                     }
                     let marque = history.len();
                     history.push("Génération… Ctrl+C pour interrompre.".into());
-                    draw(&mut out, config, &history, &input, &mut scroll, &[], 0)?;
-                    // Garder l’écran alternatif : les sorties des outils ne
-                    // doivent pas se retrouver dans l’historique du terminal.
-                    execute!(out, DisableBracketedPaste, DisableMouseCapture)?;
-                    terminal::disable_raw_mode()?;
+                    tui.draw(config, &history, &input, &mut scroll, &[], 0)?;
+                    // Écran alternatif conservé pendant la génération : les sorties d’outils
+                    // restent hors de l’historique du terminal, puis ratatui redessine tout.
+                    tui.pause()?;
                     abort_signal.reset();
                     let input_obj = Input::from_str(config, &line, None);
                     let streamed = input_obj.stream();
@@ -878,14 +987,13 @@ pub async fn run_tui(
                                         appliquer_progres(&mut history, &mut live, suite);
                                     }
                                     let vue = vue_avec_direct(&history, &live);
-                                    draw(&mut out, config, &vue, &input, &mut scroll, &[], 0)?;
+                                    tui.draw(config, &vue, &input, &mut scroll, &[], 0)?;
                                 }
                             }
                         }
                     };
                     crate::utils::SPINNER_MUET.store(false, std::sync::atomic::Ordering::Relaxed);
-                    terminal::enable_raw_mode()?;
-                    execute!(out, EnableMouseCapture, EnableBracketedPaste)?;
+                    tui.resume()?;
                     history.remove(marque);
                     while let Ok(suite) = progres_rx.try_recv() {
                         appliquer_progres(&mut history, &mut live, suite);
@@ -922,7 +1030,7 @@ pub async fn run_tui(
         Ok(())
     }
     .await;
-    let _ = leave_screen(&mut out);
+    let _ = tui.leave();
     result
 }
 
