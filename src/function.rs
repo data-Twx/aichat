@@ -234,9 +234,10 @@ impl ToolCall {
         if crate::mcp::est_outil(&self.name) {
             mcp_autorise(config.read().perm_level(), &self.name)?;
             let resume = crate::mcp::resume_appel(&self.name, &self.arguments);
-            if !confirmer(&format!(
-                "L’agent demande d’utiliser un outil MCP :\n  {resume}\nAutoriser ?"
-            )) {
+            if !confirmer_avec_session(
+                &format!("L’agent demande d’utiliser un outil MCP :\n  {resume}\nAutoriser ?"),
+                &format!("mcp:{}", self.name),
+            ) {
                 bail!("Outil MCP refusé par l’utilisateur : {}", self.name);
             }
             return crate::mcp::appeler(&self.name, &self.arguments);
@@ -594,11 +595,57 @@ const COMMANDE_DELAI: Duration = Duration::from_secs(300);
 /// Taille maximale de la sortie renvoyée au modèle ; la fin est conservée (erreurs de build).
 const COMMANDE_SORTIE_MAX: usize = 20_000;
 
+/// Autorisations accordées « pour cette session » : une commande exacte ou un outil MCP.
+static AUTORISES_SESSION: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+fn autorise_pour_session(cle: &str) -> bool {
+    AUTORISES_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(cle)
+}
+
+fn memoriser_pour_session(cle: &str) {
+    AUTORISES_SESSION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(cle.to_string());
+}
+
+/// Confirmation à trois réponses : oui, non, ou toujours pour cette session pour la clé donnée.
+fn confirmer_avec_session(message: &str, cle: &str) -> bool {
+    if autorise_pour_session(cle) {
+        return true;
+    }
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    let brut = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
+    if brut {
+        let _ = crossterm::terminal::disable_raw_mode();
+    }
+    let choix = inquire::Select::new(message, vec!["Oui", "Non", "Toujours pour cette session"]).prompt();
+    if brut {
+        let _ = crossterm::terminal::enable_raw_mode();
+    }
+    match choix {
+        Ok("Oui") => true,
+        Ok("Toujours pour cette session") => {
+            memoriser_pour_session(cle);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Demande à l’utilisateur de confirmer la commande. Sans terminal interactif, refus.
 fn confirmer_commande(commande: &str) -> bool {
-    confirmer(&format!(
-        "L’agent demande d’exécuter cette commande dans le dossier courant :\n  {commande}\nAutoriser ?"
-    ))
+    confirmer_avec_session(
+        &format!("L’agent demande d’exécuter cette commande dans le dossier courant :\n  {commande}\nAutoriser ?"),
+        &format!("cmd:{commande}"),
+    )
 }
 
 /// Demande une confirmation explicite à l’utilisateur ; refus par défaut hors terminal.
@@ -943,5 +990,19 @@ mod tests_mcp_perm {
         assert!(mcp_autorise("rwx-", "outil").is_ok());
         assert!(mcp_autorise("rw-", "outil").is_err());
         assert!(mcp_autorise("r--", "outil").is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests_autorisation_session {
+    use super::*;
+
+    #[test]
+    fn autorisation_pour_session_par_cle_exacte() {
+        assert!(!autorise_pour_session("cmd:cargo test-unique"));
+        memoriser_pour_session("cmd:cargo test-unique");
+        assert!(autorise_pour_session("cmd:cargo test-unique"));
+        assert!(!autorise_pour_session("cmd:cargo test-unique --all"));
+        assert!(confirmer_avec_session("?", "cmd:cargo test-unique"));
     }
 }
