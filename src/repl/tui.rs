@@ -1,5 +1,6 @@
 use super::*;
 
+use super::selection;
 use crate::utils::IS_STDOUT_TERMINAL;
 use inquire::Select;
 use unicode_width::UnicodeWidthChar;
@@ -8,7 +9,7 @@ use anyhow::Result;
 use crossterm::{
     event::{
         self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode,
-        KeyEventKind, KeyModifiers, MouseEventKind,
+        KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
     },
     execute,
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
@@ -526,9 +527,14 @@ fn render(
     }
     frame.render_widget(b, colonnes[1]);
     let zone_chat = interieur(colonnes[1]);
+    let lignes_affichees: Vec<String> = wrapped.iter().map(|(line, _)| truncate(line, inner_w)).collect();
+    selection::enregistrer_vue(zone_chat, start, lignes_affichees);
     let lignes_chat: Vec<Line> = wrapped[start..end]
         .iter()
-        .map(|(line, color)| Line::from(Span::styled(truncate(line, inner_w), style_couleur(*color))))
+        .enumerate()
+        .map(|(i, (line, color))| {
+            selection::rendre_ligne(start + i, &truncate(line, inner_w), style_couleur(*color))
+        })
         .collect();
     frame.render_widget(Paragraph::new(lignes_chat), zone_chat);
 
@@ -759,6 +765,17 @@ pub async fn run_tui(
                     match souris.kind {
                         MouseEventKind::ScrollUp => scroll = scroll.saturating_add(3),
                         MouseEventKind::ScrollDown => scroll = scroll.saturating_sub(3),
+                        MouseEventKind::Down(MouseButton::Left) => selection::debut(souris.column, souris.row),
+                        MouseEventKind::Drag(MouseButton::Left) => selection::glisser(souris.column, souris.row),
+                        MouseEventKind::Up(MouseButton::Left) => {
+                            if let Some(texte) = selection::terminer() {
+                                let nombre = texte.chars().count();
+                                match crate::utils::set_text(&texte) {
+                                    Ok(()) => history.push(format!("✓ {nombre} caractères copiés.")),
+                                    Err(err) => history.push(format!("Erreur : copie impossible ({err:#})")),
+                                }
+                            }
+                        }
                         _ => {}
                     }
                     continue;

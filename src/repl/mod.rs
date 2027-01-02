@@ -1,6 +1,7 @@
 mod accueil;
 mod analyse;
 mod completer;
+mod selection;
 mod tui;
 pub use accueil::run_accueil;
 pub use tui::run_tui;
