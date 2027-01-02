@@ -1705,6 +1705,20 @@ impl Config {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn activer_agent_et_session_en_memoire(&mut self, agent: Agent) -> Result<()> {
+        self.save = false;
+        self.save_session = Some(false);
+        self.setup_model()?;
+        self.agent = Some(agent);
+        let mut session = Session::new(self, TEMP_SESSION_NAME);
+        if let Some(agent) = self.agent.as_ref() {
+            session.sync_agent(agent);
+        }
+        self.session = Some(session);
+        Ok(())
+    }
+
     pub fn exit_agent(&mut self) -> Result<()> {
         self.exit_session()?;
         if self.agent.take().is_some() {
@@ -2479,7 +2493,7 @@ impl Config {
         Ok(())
     }
 
-    fn setup_model(&mut self) -> Result<()> {
+    pub(crate) fn setup_model(&mut self) -> Result<()> {
         let mut model_id = self.model_id.clone();
         if model_id.is_empty() {
             let models = list_models(self, ModelType::Chat);

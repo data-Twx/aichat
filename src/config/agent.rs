@@ -643,6 +643,37 @@ pub fn unregister_agent(name: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+impl Agent {
+    /// Charge un agent intégré directement depuis `assets/agents/` sans toucher au disque utilisateur.
+    pub(crate) fn integre_pour_test(config: &Config, name: &str) -> Result<Self> {
+        let (_, index_yaml, config_yaml) = BUILTIN_AGENTS
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .ok_or_else(|| anyhow!("Agent intégré inconnu : {name}"))?;
+        let definition: AgentDefinition = serde_yaml::from_str(index_yaml)?;
+        let mut agent_config: AgentConfig = serde_yaml::from_str(config_yaml)?;
+        if agent_config.temperature.is_none() {
+            agent_config.temperature = config.temperature;
+        }
+        if agent_config.top_p.is_none() {
+            agent_config.top_p = config.top_p;
+        }
+        Ok(Self {
+            name: name.to_string(),
+            config: agent_config,
+            definition,
+            shared_variables: Default::default(),
+            session_variables: None,
+            shared_dynamic_instructions: None,
+            session_dynamic_instructions: None,
+            functions: Functions::default(),
+            rag: None,
+            model: config.current_model().clone(),
+        })
+    }
+}
+
+#[cfg(test)]
 mod builtin_agent_tests {
     use super::is_builtin_agent;
 

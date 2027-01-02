@@ -1244,3 +1244,225 @@ mod tests_apercu {
         assert!(apercu_modification(&json!({"path": "a", "content": "b"})).is_empty());
     }
 }
+
+#[cfg(test)]
+mod tests_bout_en_bout {
+    use super::*;
+    use crate::config::Agent;
+    use crate::utils::create_abort_signal;
+    use bytes::Bytes;
+    use http::Response;
+    use http_body_util::{BodyExt, Full};
+    use hyper::body::Incoming;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use parking_lot::{Mutex, RwLock};
+    use serde_json::{json, Value};
+    use std::convert::Infallible;
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+
+    /// Construit un flux SSE OpenAI contenant soit des appels d’outils, soit une réponse texte.
+    fn flux_sse_appels(appels: &[(&str, &str, Value)]) -> String {
+        let mut sse = String::new();
+        for (index, (id, nom, args)) in appels.iter().enumerate() {
+            let chunk = json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": index,
+                            "id": id,
+                            "type": "function",
+                            "function": {
+                                "name": nom,
+                                "arguments": args.to_string(),
+                            }
+                        }]
+                    }
+                }]
+            });
+            sse.push_str(&format!("data: {chunk}\n\n"));
+        }
+        sse.push_str("data: [DONE]\n\n");
+        sse
+    }
+
+    fn flux_sse_texte(morceaux: &[&str]) -> String {
+        let mut sse = String::new();
+        for morceau in morceaux {
+            let chunk = json!({"choices": [{"delta": {"content": morceau}}]});
+            sse.push_str(&format!("data: {chunk}\n\n"));
+        }
+        sse.push_str("data: [DONE]\n\n");
+        sse
+    }
+
+    #[tokio::test]
+    async fn parcours_analyste_puis_relais_build_et_cmd_run_en_direct() {
+        let dossier = std::env::current_dir().unwrap();
+        crate::citations::effacer_rapport_test(&dossier);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requetes: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(vec![]));
+        let requetes_srv = requetes.clone();
+
+        let serveur = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let requetes_conn = requetes_srv.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |req: http::Request<Incoming>| {
+                        let requetes_req = requetes_conn.clone();
+                        async move {
+                            let octets = req.into_body().collect().await.unwrap().to_bytes();
+                            let corps: Value = serde_json::from_slice(&octets).unwrap();
+                            let numero = {
+                                let mut garde = requetes_req.lock();
+                                garde.push(corps);
+                                garde.len()
+                            };
+                            let sse = match numero {
+                                1 => flux_sse_appels(&[
+                                    ("call_1", "fs_grep", json!({"motif": "aichat-code", "path": "Cargo.toml"})),
+                                    ("call_2", "fs_read", json!({"path": "Cargo.toml", "debut": 1, "fin": 4})),
+                                    ("call_3", "git_lire", json!({"action": "status"})),
+                                ]),
+                                2 => flux_sse_texte(&[
+                                    "<think>Vérification terminée</think>",
+                                    "Nom du paquet dans Cargo.toml:2 ; référence erronée Cargo.toml:9999.",
+                                ]),
+                                3 => flux_sse_appels(&[(
+                                    "call_4",
+                                    "cmd_run",
+                                    json!({"commande": "printf 'etape_un\\netape_deux\\n'"}),
+                                )]),
+                                _ => flux_sse_texte(&["Exécution vérifiée."]),
+                            };
+                            Ok::<_, Infallible>(
+                                Response::builder()
+                                    .status(200)
+                                    .header("content-type", "text/event-stream")
+                                    .body(Full::new(Bytes::from(sse)))
+                                    .unwrap(),
+                            )
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+
+        let yaml_cfg = format!(
+            "model: faux:codeur\nstream: true\nfunction_calling: true\nperm_level: rwx-\nsave: false\nsave_session: false\nclients:\n  - type: openai-compatible\n    name: faux\n    api_base: http://127.0.0.1:{port}/v1\n    models:\n      - name: codeur\n        supports_function_calling: true\n        max_input_tokens: 32000\n"
+        );
+        let mut cfg: Config = serde_yaml::from_str(&yaml_cfg).unwrap();
+        cfg.setup_model().unwrap();
+        let analyst = Agent::integre_pour_test(&cfg, "analyst").unwrap();
+        cfg.activer_agent_et_session_en_memoire(analyst).unwrap();
+        let config: GlobalConfig = Arc::new(RwLock::new(cfg));
+
+        // 1. Tour analyst : outils de lecture seule, AGENTS.md, citations vérifiées et mémorisées.
+        let (tx1, mut rx1) = tokio::sync::mpsc::unbounded_channel();
+        let entree1 = Input::from_str(&config, "Où est défini Verdict ?", None);
+        ask_avec_progres(&config, create_abort_signal(), entree1, false, false, Some(tx1))
+            .await
+            .unwrap();
+        let mut trace1 = vec![];
+        while let Ok(evt) = rx1.try_recv() {
+            if let Progres::Ligne(l) = evt {
+                trace1.push(l);
+            }
+        }
+        assert!(trace1.iter().any(|l| l.contains("🧠 Raisonnement")), "{trace1:?}");
+        assert!(trace1.iter().any(|l| l.contains("⚙ fs_grep")), "{trace1:?}");
+        assert!(trace1.iter().any(|l| l.contains("⚙ fs_read")), "{trace1:?}");
+        assert!(trace1.iter().any(|l| l.contains("⚙ git_lire")), "{trace1:?}");
+
+        let reponse_analyst = config.read().last_message.as_ref().unwrap().output.clone();
+        let bilan_citations = crate::citations::rapport(&reponse_analyst, &dossier);
+        assert_eq!(bilan_citations[0], "1 référence(s) sur 2 à vérifier :");
+        assert!(bilan_citations[1].contains("✗ Cargo.toml:9999"));
+        assert!(crate::citations::a_rapport_pour(&dossier));
+
+        // 2. Relais Tab vers plan puis code (build) en conservant la conversation.
+        let plan = Agent::integre_pour_test(&config.read(), "plan").unwrap();
+        config.write().changer_agent_en_gardant_session(plan).unwrap();
+        let code = Agent::integre_pour_test(&config.read(), "code").unwrap();
+        config.write().changer_agent_en_gardant_session(code).unwrap();
+
+        // 3. Tour build (code) : cmd_run autorisé diffuse ses lignes en direct sans doublon.
+        let cmd = "printf 'etape_un\\netape_deux\\n'";
+        crate::function::autoriser_commande_pour_test(cmd);
+        let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel();
+        let entree2 = Input::from_str(&config, "Lance la vérification", None);
+        ask_avec_progres(&config, create_abort_signal(), entree2, false, false, Some(tx2))
+            .await
+            .unwrap();
+        let mut trace2 = vec![];
+        while let Ok(evt) = rx2.try_recv() {
+            if let Progres::Ligne(l) = evt {
+                trace2.push(l);
+            }
+        }
+        assert_eq!(
+            trace2.iter().filter(|l| l.as_str() == "│ etape_un").count(),
+            1,
+            "la ligne de cmd_run doit être diffusée en direct une seule fois : {trace2:?}"
+        );
+        assert!(trace2.iter().any(|l| l == "│ etape_deux"), "{trace2:?}");
+        assert!(trace2.iter().any(|l| l == "└ code 0"), "{trace2:?}");
+        assert!(trace2.iter().any(|l| l == "aichat> Exécution vérifiée."), "{trace2:?}");
+
+        // 4. Vérification des requêtes reçues par le faux modèle (outils, consignes, historique, relais).
+        {
+            let vues = requetes.lock();
+            assert_eq!(vues.len(), 4);
+
+            // Requête 1 (analyst) : AGENTS.md injecté, outils lecture seule avec fs_grep et git_lire.
+            let sys_analyst = vues[0]["messages"][0]["content"].as_str().unwrap();
+            assert!(sys_analyst.contains("Tu es un analyste"));
+            assert!(sys_analyst.contains("Consignes du projet (AGENTS.md"));
+            let outils_analyst: Vec<&str> = vues[0]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect();
+            assert!(outils_analyst.contains(&"fs_read"));
+            assert!(outils_analyst.contains(&"fs_list"));
+            assert!(outils_analyst.contains(&"fs_grep"));
+            assert!(outils_analyst.contains(&"git_lire"));
+            assert!(!outils_analyst.contains(&"cmd_run"));
+            assert!(!outils_analyst.contains(&"fs_edit"));
+
+            // Requête 2 (retour des 3 outils à analyst) : résultats réels présents.
+            let messages_r2 = serde_json::to_string(&vues[1]["messages"]).unwrap();
+            assert!(messages_r2.contains("Cargo.toml:2:"));
+            assert!(messages_r2.contains("1: [package]") && messages_r2.contains("2: name ="), "{messages_r2}");
+
+            // Requête 3 (build après Tab) : historique conservé + rapport vérifié de l’analyste dans system.
+            let sys_code = vues[2]["messages"][0]["content"].as_str().unwrap();
+            assert!(sys_code.contains("Tu es un agent de développement"));
+            assert!(sys_code.contains("# Rapport vérifié de l’analyste"), "{sys_code}");
+            assert!(sys_code.contains("Références vérifiées (✓) : Cargo.toml:2"), "{sys_code}");
+            assert!(sys_code.contains("✗ Cargo.toml:9999"), "{sys_code}");
+            let messages_r3 = serde_json::to_string(&vues[2]["messages"]).unwrap();
+            assert!(messages_r3.contains("Où est défini Verdict ?"), "historique du tour 1 perdu");
+            let outils_code: Vec<&str> = vues[2]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect();
+            assert!(outils_code.contains(&"cmd_run"));
+            assert!(outils_code.contains(&"fs_edit"));
+        }
+
+        serveur.abort();
+        crate::citations::effacer_rapport_test(&dossier);
+    }
+}

@@ -1452,6 +1452,74 @@ mod tests {
     fn une_demande_sur_plusieurs_lignes_garde_son_auteur() {
         assert_eq!(lignes_vous("a\nb"), vec!["vous> a", "vous> b"]);
     }
+
+    #[test]
+    fn rendu_ratatui_toutes_tailles_et_contenus_sans_panique() {
+        use parking_lot::RwLock;
+        use ratatui::backend::TestBackend;
+        use std::sync::Arc;
+
+        let config: GlobalConfig = Arc::new(RwLock::new(Config::default()));
+        let history: Vec<String> = [
+            "vous> Analyse le projet",
+            "⏳ Réflexion… (tour 1/40)",
+            "🧠 Raisonnement",
+            "▏ Lecture de src/main.rs",
+            "[1/40 · /projet] ⚙ fs_read src/main.rs → 42 lignes",
+            "┌ sortie · cargo test",
+            "│ test ok",
+            "└ code 0",
+            "✓ Fichier modifié : src/main.rs (+2 −1)",
+            "  + fn nouveau() {}",
+            "  - fn ancien() {}",
+            "aichat> # Bilan",
+            "- Point vérifié dans src/main.rs:10",
+            "┌ code rust",
+            "│ fn main() {}",
+            "└",
+            "Erreur : démonstration",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let mut saisie = Saisie::default();
+        saisie.inserer("ligne une\nligne deux");
+        let menu = vec![
+            (".help".to_string(), "Afficher l’aide".to_string()),
+            (".models".to_string(), "Lister les modèles".to_string()),
+        ];
+
+        for (largeur, hauteur) in [(18u16, 8u16), (20, 10), (48, 14), (80, 24), (115, 34), (160, 50)] {
+            for panneau in [false, true] {
+                let mut terminal = Terminal::new(TestBackend::new(largeur, hauteur)).unwrap();
+                let mut defilement = Defilement::default();
+                terminal
+                    .draw(|frame| {
+                        let vue = Vue {
+                            menu: &menu,
+                            menu_sel: 1,
+                            occupe: Some("Réponse en cours · 2 s"),
+                            avis: Some("Note"),
+                        };
+                        render(frame, &config, &history, &saisie, &mut defilement, panneau, vue);
+                    })
+                    .unwrap();
+                let ecran: String = terminal
+                    .backend()
+                    .buffer()
+                    .content()
+                    .iter()
+                    .map(|cellule| cellule.symbol())
+                    .collect();
+                if largeur < 20 || hauteur < 10 {
+                    assert!(ecran.contains("Terminal trop peti"), "attendu avertissement en {largeur}x{hauteur}");
+                } else if largeur >= 115 && hauteur >= 34 {
+                    assert!(ecran.contains("ligne deux"), "saisie absente en {largeur}x{hauteur}");
+                    assert!(ecran.contains(".models"), "menu absent en {largeur}x{hauteur}");
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

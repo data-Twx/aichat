@@ -824,6 +824,11 @@ fn memoriser_pour_session(cle: &str) {
         .insert(cle.to_string());
 }
 
+#[cfg(test)]
+pub(crate) fn autoriser_commande_pour_test(commande: &str) {
+    memoriser_pour_session(&format!("cmd:{commande}"));
+}
+
 /// Confirmation à trois réponses : oui, non, ou toujours pour cette session pour la clé donnée.
 fn confirmer_avec_session(titre: &str, detail: &str, cle: &str) -> bool {
     if autorise_pour_session(cle) {

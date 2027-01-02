@@ -19,6 +19,9 @@ Document destiné à l'agent OpenCode qui travaille sur ce dépôt. Il résume l
 | `8817c49` | « Toujours pour cette session » à la confirmation de `cmd_run` et des outils MCP. |
 | `e76cfd9` | Refonte de la présentation et de l'ergonomie du TUI. |
 | `a19fedc` | Outils de lecture pour les agents, commandes interruptibles, Tab qui garde la conversation. |
+| `ca7eef6` | Sortie en direct de `cmd_run` côté agent et arrêt de tout le groupe de processus Unix. |
+| `125086d` | Transmission automatique du rapport vérifié de `analyst` à `code` (`build`) et `plan`. |
+| `43be7a8` | Suppression du code mort de l'ancien REPL reedline (0 avertissement de compilation). |
 
 Les lots antérieurs (TUI sur ratatui, sélection de texte à la souris, Tab pour changer d'agent, `.todo`, `.copy`, `.undo`, barre d'état « tour n/40 », etc.) sont décrits dans `README.md` et dans l'historique Git.
 
@@ -54,8 +57,8 @@ Les lots antérieurs (TUI sur ratatui, sélection de texte à la souris, Tab pou
 - Les outils sont évalués dans `spawn_blocking` (`eval_tool_calls_async`, appelé depuis `src/client/common.rs`). Le TUI reste donc réactif pendant une commande ou une confirmation. Avant, la boucle d'événements était bloquée.
 - Échap (ou Ctrl+C) pendant une génération pose le drapeau : les commandes `cmd_run` en cours sont arrêtées.
 - `! commande` (TUI) passe par `suivre_commande` : la sortie s'affiche au fil de l'eau (`│ ligne`), suivie de `└ code N`.
-- Limite : la sortie de `cmd_run` (lancé par l'agent) n'est toujours affichée qu'à la fin.
-- Limite : seul le processus `sh` est tué ; ses processus fils peuvent survivre.
+- `cmd_run` (lancé par l'agent en direct dans le TUI) diffuse désormais lui aussi son encadré, ses lignes (jusqu'à 200 lignes en direct) et son code de retour au fil de l'eau, sans doublon en fin de tour (`ca7eef6`).
+- Sous Unix, `sh` est placé dans son propre groupe de processus (`process_group(0)`) et `arreter` envoie `SIGKILL` à `-pid`, ce qui tue aussi les sous-processus fils (`ca7eef6`).
 
 ### Confirmations et drapeau d'interface (`src/repl/dialogue.rs`)
 
@@ -66,7 +69,7 @@ Les lots antérieurs (TUI sur ratatui, sélection de texte à la souris, Tab pou
 - Après une réponse de l'agent `analyst`, le TUI relit chaque référence `chemin:ligne` citée.
 - Sortie : « ✓ N référence(s) vérifiée(s) », ou la liste des références fausses (fichier introuvable, ligne hors du fichier).
 - Les adresses `http://…:port` sont ignorées. Les chemins absolus et contenant `..` sont considérés comme introuvables.
-- Le rapport n'est pas encore transmis à l'agent `build`.
+- Le rapport vérifié (synthèse nettoyée de `<think>`, références confirmées `✓` et références invalides `✗`) est mémorisé par dossier et injecté automatiquement dans la consigne système lors du passage à `code` (`build`) ou `plan` (`125086d`).
 
 ## Lots précédents, à connaître
 
@@ -77,23 +80,14 @@ Les lots antérieurs (TUI sur ratatui, sélection de texte à la souris, Tab pou
 
 ## Vérification
 
-- `cargo test --locked --offline` : 88 tests, tous verts.
-- Build : 14 avertissements, tous hérités de l'ancien code REPL (`render_prompt`, rôles, sessions). Aucun nouveau.
-- Tests de bout en bout dans un pseudo-terminal (`pyte`), avec un faux modèle local qui appelle les outils. Les scénarios et les résultats sont dans le scratchpad de la session, non versionnés.
-  - Analyste : `fs_grep`, `fs_read` par plage, `git_lire`, consigne `AGENTS.md` présente, rapport de citations affiché.
-  - Tab : le plan reçoit sa consigne et l'historique des deux tours est conservé.
-  - `! sleep` : la sortie arrive ligne par ligne, Échap interrompt sans fermer le TUI.
-  - Confirmations, saisie, menu `.`, souris, largeurs 18×8 à 160×50 : pas de panique.
-- Le binaire global `~/.cargo/bin/aichat-code` a été réinstallé depuis `a19fedc` (`cargo install --locked --offline --path . --force`), puis `cargo clean` a été lancé.
+- `cargo test --locked --offline` : 92 tests, tous verts (dont tests de bout en bout Rust avec faux serveur OpenAI SSE et `TestBackend` ratatui de 18×8 à 160×50).
+- Build : 0 avertissement (`43be7a8`).
+- `cargo clean` exécuté systématiquement après compilation conformément à `AGENTS.md`.
 
-## Ce qui reste ouvert
+## Ce qui reste soumis à décision de Julien
 
-1. Sortie en direct de `cmd_run` côté agent (aujourd'hui, affichage à la fin).
-2. Transmission du rapport de l'analyste à l'agent `build`.
-3. Consignes des agents installés dans `~/.config/aichat/` à rafraîchir (décision de Julien).
-4. Tuer le groupe de processus, et non seulement `sh`, pour les commandes interruptibles.
-5. Les 14 avertissements hérités de l'ancien REPL (suppression du chemin reedline).
-6. Les tests de bout en bout ne sont pas dans le dépôt ; ils dépendent d'un faux modèle et de `pyte`.
+1. Rafraîchir les consignes des agents installés dans `~/.config/aichat/agents/` (non modifiées sans accord explicite).
+2. Réinstaller le binaire global `~/.cargo/bin/aichat-code` sur le dernier commit de `main` (uniquement sur demande explicite).
 
 ## Conventions à respecter
 

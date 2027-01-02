@@ -4,7 +4,8 @@
 //! exister et la ligne doit tomber dans ses bornes. Les échecs sont affichés dans le TUI.
 
 use fancy_regex::Regex;
-use std::path::{Component, Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::{Component, Path};
 use std::sync::{LazyLock, Mutex};
 
 /// Taille maximale de la synthèse d’analyse transmise à l’agent suivant.
@@ -12,13 +13,13 @@ const SYNTHESE_MAX_CARACTERES: usize = 4_000;
 
 #[derive(Clone, Debug)]
 struct RapportAnalyste {
-    dossier: PathBuf,
     synthese: String,
     verifiees: Vec<String>,
     invalides: Vec<String>,
 }
 
-static DERNIER_RAPPORT: Mutex<Option<RapportAnalyste>> = Mutex::new(None);
+static DERNIERS_RAPPORTS: Mutex<BTreeMap<std::path::PathBuf, RapportAnalyste>> =
+    Mutex::new(BTreeMap::new());
 
 static CITATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([A-Za-z0-9_][A-Za-z0-9_./\-]*\.[A-Za-z0-9]{1,8}):(\d+)").unwrap());
@@ -119,21 +120,27 @@ pub fn memoriser(reponse: &str, dossier: &Path) {
     if total > SYNTHESE_MAX_CARACTERES {
         synthese.push_str("\n[… synthèse tronquée]");
     }
-    *DERNIER_RAPPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(RapportAnalyste {
-        dossier: dossier.to_path_buf(),
+    *DERNIERS_RAPPORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(dossier.to_path_buf())
+        .or_insert_with(|| RapportAnalyste {
+            synthese: String::new(),
+            verifiees: vec![],
+            invalides: vec![],
+        }) = RapportAnalyste {
         synthese,
         verifiees,
         invalides,
-    });
+    };
 }
 
 /// Indique si un rapport d’analyste est prêt à être transmis dans `dossier`.
 pub fn a_rapport_pour(dossier: &Path) -> bool {
-    DERNIER_RAPPORT
+    DERNIERS_RAPPORTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .as_ref()
-        .is_some_and(|r| r.dossier == dossier)
+        .contains_key(dossier)
 }
 
 /// Bloc injecté dans la consigne de l’agent `code` (`build`) ou `plan` pour transmettre le rapport vérifié.
@@ -141,8 +148,8 @@ pub fn consigne_relais(nom_agent: &str, dossier: &Path) -> Option<String> {
     if !matches!(nom_agent, "code" | "plan") {
         return None;
     }
-    let garde = DERNIER_RAPPORT.lock().unwrap_or_else(|e| e.into_inner());
-    let rapport = garde.as_ref().filter(|r| r.dossier == dossier)?;
+    let garde = DERNIERS_RAPPORTS.lock().unwrap_or_else(|e| e.into_inner());
+    let rapport = garde.get(dossier)?;
     let mut bloc = String::from(
         "\n\n# Rapport vérifié de l’analyste\nSynthèse transmise par l’agent `analyst` pour ce dossier, avec la vérification automatique des références `fichier:ligne` :\n",
     );
@@ -167,8 +174,11 @@ pub fn consigne_relais(nom_agent: &str, dossier: &Path) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) fn effacer_memoire_test() {
-    *DERNIER_RAPPORT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+pub(crate) fn effacer_rapport_test(dossier: &Path) {
+    DERNIERS_RAPPORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dossier);
 }
 
 #[cfg(test)]
@@ -203,8 +213,8 @@ mod tests {
 
     #[test]
     fn rapport_analyste_est_transmis_a_build_avec_verdicts() {
-        effacer_memoire_test();
         let dir = std::env::temp_dir().join(format!("aichat-relais-{}", std::process::id()));
+        effacer_rapport_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         std::fs::write(dir.join("src/lib.rs"), "fn un() {}\nfn deux() {}\n").unwrap();
@@ -225,7 +235,7 @@ mod tests {
         assert!(consigne_relais("plan", &dir).is_some());
         assert!(consigne_relais("code", &dir.join("autre")).is_none());
 
-        effacer_memoire_test();
+        effacer_rapport_test(&dir);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
