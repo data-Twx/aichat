@@ -445,6 +445,7 @@ pub fn is_builtin_tool(name: &str) -> bool {
             | "fs_glob"
             | "code_symboles"
             | "code_usages"
+            | "memoire_projet"
             | "git_lire"
             | "cmd_run"
             | "todo"
@@ -638,6 +639,18 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
                     ("path", "string", "Fichier ou dossier à parcourir (défaut : dossier courant)"),
                 ],
                 &["symbole"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "memoire_projet".to_string(),
+            description: "Consulter ou compléter la mémoire durable de ce projet (décisions, pièges, commandes de test) entre les sessions. Actions : lire, noter (note), remplacer (fiche), effacer. Aucun secret.".to_string(),
+            parameters: schema(
+                vec![
+                    ("action", "string", "lire, noter, remplacer ou effacer"),
+                    ("note", "string", "Texte d’une note courte (pour noter) ou fiche complète, une note par ligne (pour remplacer)"),
+                ],
+                &["action"],
             ),
             agent: false,
         },
@@ -989,6 +1002,22 @@ fn eval_builtin_tool(
                 "fichiers_parcourus": parcourus,
                 "tronque": tronque,
             }))
+        }
+        "memoire_projet" => {
+            let action = arg_str(args, "action", name)?;
+            let note = args.get("note").and_then(|v| v.as_str()).unwrap_or("");
+            let dossier = std::env::current_dir().context("Dossier courant introuvable")?;
+            let store = crate::memoire::dossier_stockage();
+            match action {
+                "lire" => {
+                    let notes = crate::memoire::lire_notes(&store, &dossier);
+                    Ok(json!({"notes": notes}))
+                }
+                "noter" => Ok(json!({"resultat": crate::memoire::noter(&store, &dossier, note)?})),
+                "remplacer" => Ok(json!({"resultat": crate::memoire::remplacer(&store, &dossier, note)?})),
+                "effacer" => Ok(json!({"resultat": crate::memoire::effacer(&store, &dossier)?})),
+                autre => bail!("action inconnue pour memoire_projet : {autre} (lire, noter, remplacer, effacer)"),
+            }
         }
         "code_usages" => {
             let symbole = arg_str(args, "symbole", name)?.trim();

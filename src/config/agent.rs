@@ -447,11 +447,16 @@ impl RoleLike for Agent {
             .ok()
             .and_then(|dossier| crate::citations::consigne_relais(&self.name, &dossier))
             .unwrap_or_default();
+        let memoire = std::env::current_dir()
+            .ok()
+            .and_then(|dossier| crate::memoire::bloc_consigne(&crate::memoire::dossier_stockage(), &dossier))
+            .unwrap_or_default();
         let prompt = format!(
-            "{}{}{}{}",
+            "{}{}{}{}{}",
             self.interpolated_instructions(),
             consignes_projet().unwrap_or_default(),
             carte_projet().unwrap_or_default(),
+            memoire,
             relais
         );
         let mut role = Role::new("", &prompt);
