@@ -944,11 +944,23 @@ fn agent_suivant(actuel: Option<&str>) -> &'static str {
 async fn cycle_agent(config: &GlobalConfig, history: &mut Vec<String>, abort_signal: &AbortSignal) {
     let actuel = config.read().agent.as_ref().map(|agent| agent.name().to_string());
     let suivant = agent_suivant(actuel.as_deref());
-    let relais = matches!(suivant, "code" | "plan")
-        && std::env::current_dir()
-            .ok()
-            .is_some_and(|dossier| crate::citations::a_rapport_pour(&dossier));
-    let note_relais = if relais { " · rapport d’analyse transmis" } else { "" };
+    let note_relais = match std::env::current_dir().ok() {
+        Some(dossier) => {
+            let mut transmis = vec![];
+            if matches!(suivant, "code" | "plan") && crate::citations::a_rapport_pour(&dossier) {
+                transmis.push("rapport d’analyse");
+            }
+            if suivant == "code" && crate::citations::a_plan_pour(&dossier) {
+                transmis.push("plan actif");
+            }
+            if transmis.is_empty() {
+                String::new()
+            } else {
+                format!(" · {} transmis", transmis.join(" et "))
+            }
+        }
+        None => String::new(),
+    };
     let conversation = config.read().session.is_some();
     if actuel.is_some() && conversation {
         match crate::config::Agent::init(config, suivant, abort_signal.clone()).await {
@@ -1224,6 +1236,11 @@ pub async fn run_tui(
                             ".perm" => Some(config.read().perm_info()),
                             ".undo" => Some(crate::snapshot::annuler_confirme()),
                             ".todo" => Some(crate::todo::texte()),
+                            _ if trimmed == ".plan" || trimmed.starts_with(".plan ") => {
+                                let args = trimmed.strip_prefix(".plan").map(str::trim).filter(|v| !v.is_empty());
+                                let dossier = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+                                Some(crate::citations::texte_commande_plan(args, &dossier))
+                            }
                             ".diff" => Some(crate::snapshot::diff_depot()),
                             _ if trimmed == ".check" || trimmed.starts_with(".check ") => {
                                 let args = trimmed.strip_prefix(".check").map(str::trim).filter(|v| !v.is_empty());
@@ -1312,7 +1329,13 @@ pub async fn run_tui(
                     }
                     // Un outil externe a pu écrire sur l’écran : tout est redessiné.
                     A_REDESSINER.store(true, Ordering::Relaxed);
-                    if result.is_ok() && config.read().agent.as_ref().is_some_and(|a| a.name() == "analyst") {
+                    if result.is_ok()
+                        && config
+                            .read()
+                            .agent
+                            .as_ref()
+                            .is_some_and(|a| matches!(a.name(), "analyst" | "plan"))
+                    {
                         let reponse = config.read().last_message.as_ref().map(|m| m.output.clone());
                         if let (Some(reponse), Ok(dossier)) = (reponse, std::env::current_dir()) {
                             history.extend(crate::citations::rapport(&reponse, &dossier));

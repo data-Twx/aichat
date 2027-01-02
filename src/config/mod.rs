@@ -1853,6 +1853,11 @@ impl Config {
                                     tool_names.insert(outil.to_string());
                                 }
                             }
+                            if self.agent.as_ref().is_some_and(|a| a.name() == "plan")
+                                && declaration_names.contains("todo")
+                            {
+                                tool_names.insert("todo".to_string());
+                            }
                         }
                     }
                 }
@@ -2154,9 +2159,13 @@ impl Config {
             return Ok(());
         }
         self.last_message = Some(LastMessage::new(input.clone(), output.to_string()));
-        if self.agent.as_ref().is_some_and(|a| a.name() == "analyst") {
+        if let Some(nom_agent) = self.agent.as_ref().map(|a| a.name()) {
             if let Ok(dossier) = std::env::current_dir() {
-                crate::citations::memoriser(output, &dossier);
+                match nom_agent {
+                    "analyst" => crate::citations::memoriser(output, &dossier),
+                    "plan" => crate::citations::memoriser_plan(output, &dossier),
+                    _ => {}
+                }
             }
         }
         if !self.dry_run {

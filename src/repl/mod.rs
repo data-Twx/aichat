@@ -29,11 +29,16 @@ const CODEFILE_PROMPT: &str = "Tu es un générateur de fichiers de code. À par
 d’abord une ligne « FILE: <chemin relatif du fichier> », puis un seul bloc de code Markdown contenant tout le contenu du fichier. \
 Répète ce motif pour chaque fichier. Aucun texte avant ni après, aucun commentaire d’explication hors du code.";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 42]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
         ReplCommand::new(".models", "Lister les modèles disponibles (● = actif)", AssertState::pass()),
         ReplCommand::new(".tools", "Lister les outils du rôle ou agent actif", AssertState::pass()),
+        ReplCommand::new(
+            ".plan",
+            "Afficher le plan actif (.plan valider|effacer)",
+            AssertState::pass(),
+        ),
         ReplCommand::new(
             ".mcp",
             "Gérer les serveurs MCP (.mcp recharger|ajouter|retirer)",
@@ -260,6 +265,10 @@ pub async fn run_repl_command(
             },
             ".undo" => println!("{}", crate::snapshot::annuler_confirme()),
             ".todo" => println!("{}", crate::todo::texte()),
+            ".plan" => {
+                let dossier = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+                println!("{}", crate::citations::texte_commande_plan(args, &dossier));
+            }
             ".diff" => println!("{}", crate::snapshot::diff_depot()),
             ".check" => println!("{}", crate::check::texte_commande(args)),
             ".perm" => match args {

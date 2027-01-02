@@ -20,6 +20,8 @@ struct RapportAnalyste {
 
 static DERNIERS_RAPPORTS: Mutex<BTreeMap<std::path::PathBuf, RapportAnalyste>> =
     Mutex::new(BTreeMap::new());
+static DERNIERS_PLANS: Mutex<BTreeMap<std::path::PathBuf, RapportAnalyste>> =
+    Mutex::new(BTreeMap::new());
 
 static CITATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([A-Za-z0-9_][A-Za-z0-9_./\-]*\.[A-Za-z0-9]{1,8}):(\d+)").unwrap());
@@ -99,10 +101,40 @@ pub fn rapport(texte: &str, dossier: &Path) -> Vec<String> {
 
 /// Mémorise la dernière synthèse de l’analyste et le verdict de chacune de ses citations pour `dossier`.
 pub fn memoriser(reponse: &str, dossier: &Path) {
+    if let Some(entree) = construire_rapport_verifie(reponse, dossier) {
+        DERNIERS_RAPPORTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dossier.to_path_buf(), entree);
+    }
+}
+
+/// Mémorise le dernier plan produit par l’agent `plan` (avec vérification de ses références `fichier:ligne`)
+/// et alimente la liste `.todo` si aucune tâche non terminée n’est déjà active.
+pub fn memoriser_plan(reponse: &str, dossier: &Path) {
+    let Some(entree) = construire_rapport_verifie(reponse, dossier) else {
+        return;
+    };
+    let taches_actives = crate::todo::taches();
+    let aucune_en_attente =
+        taches_actives.is_empty() || taches_actives.iter().all(|t| t.etat == crate::todo::Etat::Fait);
+    if aucune_en_attente {
+        let etapes = crate::todo::extraire_etapes_du_plan(&entree.synthese);
+        if etapes.len() >= 2 {
+            crate::todo::definir_pour_dossier(etapes, Some(dossier.to_path_buf()));
+        }
+    }
+    DERNIERS_PLANS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(dossier.to_path_buf(), entree);
+}
+
+fn construire_rapport_verifie(reponse: &str, dossier: &Path) -> Option<RapportAnalyste> {
     let propre = crate::utils::strip_think_tag(reponse);
     let propre = propre.trim();
     if propre.is_empty() {
-        return;
+        return None;
     }
     let mut verifiees = vec![];
     let mut invalides = vec![];
@@ -120,19 +152,11 @@ pub fn memoriser(reponse: &str, dossier: &Path) {
     if total > SYNTHESE_MAX_CARACTERES {
         synthese.push_str("\n[… synthèse tronquée]");
     }
-    *DERNIERS_RAPPORTS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(dossier.to_path_buf())
-        .or_insert_with(|| RapportAnalyste {
-            synthese: String::new(),
-            verifiees: vec![],
-            invalides: vec![],
-        }) = RapportAnalyste {
+    Some(RapportAnalyste {
         synthese,
         verifiees,
         invalides,
-    };
+    })
 }
 
 /// Indique si un rapport d’analyste est prêt à être transmis dans `dossier`.
@@ -143,39 +167,128 @@ pub fn a_rapport_pour(dossier: &Path) -> bool {
         .contains_key(dossier)
 }
 
-/// Bloc injecté dans la consigne de l’agent `code` (`build`) ou `plan` pour transmettre le rapport vérifié.
+/// Indique si un plan d’action est prêt à être transmis dans `dossier`.
+pub fn a_plan_pour(dossier: &Path) -> bool {
+    DERNIERS_PLANS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(dossier)
+}
+
+/// Commande `.plan` : affiche le plan actif, convertit ses étapes en `.todo` (`valider`), ou l’efface (`effacer`).
+pub fn texte_commande_plan(argument: Option<&str>, dossier: &Path) -> String {
+    match argument.map(str::trim).filter(|a| !a.is_empty()) {
+        None => {
+            let garde = DERNIERS_PLANS.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(plan) = garde.get(dossier) else {
+                return "Aucun plan actif pour ce dossier. Passez sur l’agent `plan` (Tab) pour en produire un.".to_string();
+            };
+            let mut lignes = vec!["Plan d’action actif :".to_string()];
+            if !plan.verifiees.is_empty() {
+                lignes.push(format!("  ✓ Références vérifiées : {}", plan.verifiees.join(", ")));
+            }
+            for inv in &plan.invalides {
+                lignes.push(format!("  {inv}"));
+            }
+            lignes.push(String::new());
+            lignes.push(plan.synthese.clone());
+            lignes.push(String::new());
+            lignes.push(crate::todo::texte());
+            lignes.join("\n")
+        }
+        Some("valider") => {
+            let synthese = DERNIERS_PLANS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(dossier)
+                .map(|p| p.synthese.clone());
+            let Some(synthese) = synthese else {
+                return "Aucun plan actif à convertir en tâches.".to_string();
+            };
+            let etapes = crate::todo::extraire_etapes_du_plan(&synthese);
+            if etapes.is_empty() {
+                return "Aucune étape numérotée (« 1. … ») trouvée dans le plan actif.".to_string();
+            }
+            let n = etapes.len();
+            crate::todo::definir_pour_dossier(etapes, Some(dossier.to_path_buf()));
+            format!("✓ {n} étape(s) du plan chargée(s) dans .todo.\n{}", crate::todo::texte())
+        }
+        Some("effacer") => {
+            DERNIERS_PLANS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(dossier);
+            "✓ Plan actif effacé pour ce dossier.".to_string()
+        }
+        Some(autre) => format!("Sous-commande inconnue : {autre}. Usage : .plan [valider|effacer]"),
+    }
+}
+
+/// Bloc injecté dans la consigne de l’agent `code` (`build`) ou `plan` pour transmettre rapports et plan actif.
 pub fn consigne_relais(nom_agent: &str, dossier: &Path) -> Option<String> {
     if !matches!(nom_agent, "code" | "plan") {
         return None;
     }
-    let garde = DERNIERS_RAPPORTS.lock().unwrap_or_else(|e| e.into_inner());
-    let rapport = garde.get(dossier)?;
-    let mut bloc = String::from(
-        "\n\n# Rapport vérifié de l’analyste\nSynthèse transmise par l’agent `analyst` pour ce dossier, avec la vérification automatique des références `fichier:ligne` :\n",
-    );
+    let mut sortie = String::new();
+    if let Some(rapport) = DERNIERS_RAPPORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dossier)
+        .cloned()
+    {
+        sortie.push_str(
+            "\n\n# Rapport vérifié de l’analyste\nSynthèse transmise par l’agent `analyst` pour ce dossier, avec la vérification automatique des références `fichier:ligne` :\n",
+        );
+        ecrire_verdicts(&mut sortie, &rapport);
+        sortie.push_str("\nSynthèse de l’analyste :\n");
+        sortie.push_str(&rapport.synthese);
+    }
+    if nom_agent == "code" {
+        if let Some(plan) = DERNIERS_PLANS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(dossier)
+            .cloned()
+        {
+            sortie.push_str(
+                "\n\n# Plan d’action actif\nPlan transmis par l’agent `plan` pour ce dossier. Exécute les étapes dans l’ordre et vérifie le critère de chacune avant de passer à la suivante :\n",
+            );
+            ecrire_verdicts(&mut sortie, &plan);
+            sortie.push_str("\nÉtapes du plan :\n");
+            sortie.push_str(&plan.synthese);
+        }
+        if let Some(bloc_todo) = crate::todo::bloc_consigne_pour_build(dossier) {
+            sortie.push_str(&bloc_todo);
+        }
+    }
+    (!sortie.is_empty()).then_some(sortie)
+}
+
+fn ecrire_verdicts(sortie: &mut String, rapport: &RapportAnalyste) {
     if rapport.verifiees.is_empty() && rapport.invalides.is_empty() {
-        bloc.push_str("- Aucune référence `fichier:ligne` citée.\n");
+        sortie.push_str("- Aucune référence `fichier:ligne` citée.\n");
     } else {
         if !rapport.verifiees.is_empty() {
-            bloc.push_str(&format!(
+            sortie.push_str(&format!(
                 "- Références vérifiées (✓) : {}\n",
                 rapport.verifiees.join(", ")
             ));
         }
         for invalide in &rapport.invalides {
-            bloc.push_str(&format!(
+            sortie.push_str(&format!(
                 "- Référence invalide : {invalide} (ne pas s’y fier sans relire avec fs_read ou fs_grep)\n"
             ));
         }
     }
-    bloc.push_str("\nSynthèse de l’analyste :\n");
-    bloc.push_str(&rapport.synthese);
-    Some(bloc)
 }
 
 #[cfg(test)]
 pub(crate) fn effacer_rapport_test(dossier: &Path) {
     DERNIERS_RAPPORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(dossier);
+    DERNIERS_PLANS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(dossier);
@@ -236,6 +349,35 @@ mod tests {
         assert!(consigne_relais("code", &dir.join("autre")).is_none());
 
         effacer_rapport_test(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_alimente_todo_et_se_transmet_a_build() {
+        let _garde = crate::todo::VERROU_TEST_TODO.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("aichat-plan-{}", std::process::id()));
+        effacer_rapport_test(&dir);
+        crate::todo::definir(vec![]);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), "fn a() {}\n").unwrap();
+
+        memoriser_plan(
+            "1. Modifier src/a.rs:1 [Vérification : cargo check]\n2. Ajouter un test dans src/a.rs:99\n",
+            &dir,
+        );
+        assert!(a_plan_pour(&dir));
+        assert_eq!(crate::todo::avancement(), (0, 2));
+        let relais = consigne_relais("code", &dir).unwrap();
+        assert!(relais.contains("# Plan d’action actif"), "{relais}");
+        assert!(relais.contains("Références vérifiées (✓) : src/a.rs:1"), "{relais}");
+        assert!(relais.contains("✗ src/a.rs:99"), "{relais}");
+        assert!(relais.contains("# Liste de tâches en cours"), "{relais}");
+
+        assert!(texte_commande_plan(None, &dir).contains("Plan d’action actif"));
+        assert!(texte_commande_plan(Some("effacer"), &dir).contains("effacé"));
+        assert!(!a_plan_pour(&dir));
+        crate::todo::definir(vec![]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
