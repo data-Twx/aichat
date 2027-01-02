@@ -2668,6 +2668,11 @@ impl Config {
 
     fn load_functions(&mut self) -> Result<()> {
         self.functions = Functions::init(&Self::functions_file())?;
+        // Serveurs MCP de mcp.json : un serveur en échec n’empêche pas le démarrage.
+        if let Err(err) = crate::mcp::charger() {
+            eprintln!("MCP ignoré : {err:#}");
+        }
+        self.functions.ajouter(crate::mcp::declarations());
         Ok(())
     }
 

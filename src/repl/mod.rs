@@ -25,10 +25,15 @@ const CODEFILE_PROMPT: &str = "Tu es un générateur de fichiers de code. À par
 d’abord une ligne « FILE: <chemin relatif du fichier> », puis un seul bloc de code Markdown contenant tout le contenu du fichier. \
 Répète ce motif pour chaque fichier. Aucun texte avant ni après, aucun commentaire d’explication hors du code.";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 35]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
         ReplCommand::new(".tools", "Lister les outils du rôle ou agent actif", AssertState::pass()),
+        ReplCommand::new(
+            ".mcp",
+            "Lister les serveurs MCP ; .mcp ajouter|retirer <nom>",
+            AssertState::pass(),
+        ),
         ReplCommand::new(".info", "Afficher les informations système", AssertState::pass()),
         ReplCommand::new(
             ".edit config",
@@ -207,6 +212,7 @@ pub async fn run_repl_command(
         Some((cmd, args)) => match cmd {
             ".help" => dump_repl_help(config),
             ".tools" => println!("{}", tools_help(config)),
+            ".mcp" => crate::mcp::commande(args)?,
             ".info" => match args {
                 Some("session") => {
                     let info = config.read().session_info()?;

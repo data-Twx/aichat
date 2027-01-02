@@ -104,6 +104,15 @@ impl Functions {
         Ok(Self { declarations })
     }
 
+    /// Ajoute des déclarations sans doublon de nom.
+    pub fn ajouter(&mut self, nouvelles: Vec<FunctionDeclaration>) {
+        for declaration in nouvelles {
+            if !self.contains(&declaration.name) {
+                self.declarations.push(declaration);
+            }
+        }
+    }
+
     pub fn find(&self, name: &str) -> Option<&FunctionDeclaration> {
         self.declarations.iter().find(|v| v.name == name)
     }
@@ -222,6 +231,15 @@ impl ToolCall {
     }
 
     pub fn eval(&self, config: &GlobalConfig) -> Result<Value> {
+        if crate::mcp::est_outil(&self.name) {
+            let resume = crate::mcp::resume_appel(&self.name, &self.arguments);
+            if !confirmer(&format!(
+                "L’agent demande d’utiliser un outil MCP :\n  {resume}\nAutoriser ?"
+            )) {
+                bail!("Outil MCP refusé par l’utilisateur : {}", self.name);
+            }
+            return crate::mcp::appeler(&self.name, &self.arguments);
+        }
         if let Some(args) = self.builtin_arguments(config) {
             check_tool_perm(config, &self.name, &args)?;
             return eval_builtin_tool(config, &self.name, &args);
@@ -550,6 +568,13 @@ const COMMANDE_SORTIE_MAX: usize = 20_000;
 
 /// Demande à l’utilisateur de confirmer la commande. Sans terminal interactif, refus.
 fn confirmer_commande(commande: &str) -> bool {
+    confirmer(&format!(
+        "L’agent demande d’exécuter cette commande dans le dossier courant :\n  {commande}\nAutoriser ?"
+    ))
+}
+
+/// Demande une confirmation explicite à l’utilisateur ; refus par défaut hors terminal.
+fn confirmer(message: &str) -> bool {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return false;
@@ -558,9 +583,7 @@ fn confirmer_commande(commande: &str) -> bool {
     if brut {
         let _ = crossterm::terminal::disable_raw_mode();
     }
-    let reponse = inquire::Confirm::new(&format!(
-        "L’agent demande d’exécuter cette commande dans le dossier courant :\n  {commande}\nAutoriser ?"
-    ))
+    let reponse = inquire::Confirm::new(message)
     .with_default(false)
     .prompt();
     if brut {
