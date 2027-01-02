@@ -781,6 +781,7 @@ pub async fn run_tui(
                                 continue;
                             }
                             ".tools" => Some(super::tools_help(config)),
+                            ".models" => Some(super::models_text(config)),
                             ".perm" => Some(config.read().perm_info()),
                             ".info" => config.read().sysinfo().ok(),
                             ".info session" => config.read().session_info().ok(),

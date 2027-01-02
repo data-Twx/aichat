@@ -25,9 +25,10 @@ const CODEFILE_PROMPT: &str = "Tu es un générateur de fichiers de code. À par
 d’abord une ligne « FILE: <chemin relatif du fichier> », puis un seul bloc de code Markdown contenant tout le contenu du fichier. \
 Répète ce motif pour chaque fichier. Aucun texte avant ni après, aucun commentaire d’explication hors du code.";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 36]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 37]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
+        ReplCommand::new(".models", "Lister les modèles disponibles (● = actif)", AssertState::pass()),
         ReplCommand::new(".tools", "Lister les outils du rôle ou agent actif", AssertState::pass()),
         ReplCommand::new(
             ".mcp",
@@ -232,6 +233,7 @@ pub async fn run_repl_command(
                     print!("{output}");
                 }
             },
+            ".models" => println!("{}", models_text(config)),
             ".model" => match args {
                 Some(name) => {
                     config.write().set_model(name)?;
@@ -854,6 +856,25 @@ async fn codefile_generate(config: &GlobalConfig, description: &str, abort_signa
         report.push(format!("✓ {} fichiers écrits.", entries.len()));
     }
     Ok(report.join("\n"))
+}
+
+/// Liste des modèles de chat (● = modèle actif), pour `.models`.
+fn models_text(config: &GlobalConfig) -> String {
+    let cfg = config.read();
+    let actif = cfg.current_model().id();
+    let modeles = crate::client::list_models(&cfg, crate::client::ModelType::Chat);
+    if modeles.is_empty() {
+        return "Aucun modèle configuré.".to_string();
+    }
+    modeles
+        .iter()
+        .map(|modele| {
+            let id = modele.id();
+            let marque = if id == actif { "●" } else { " " };
+            format!("{marque} {id}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn unknown_command() -> Result<()> {
