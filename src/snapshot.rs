@@ -119,6 +119,43 @@ fn annuler() -> Result<String> {
     Ok(texte)
 }
 
+/// Résumé Git d’un fichier écrit par l’agent : « +A −D », ou « nouveau fichier ».
+/// Renvoie `None` hors dépôt Git ou sans changement.
+pub fn resume_fichier(chemin: &Path) -> Option<String> {
+    let dir = dossier_de(chemin);
+    let chemin_str = chemin.to_str()?;
+    if let Some(sortie) = git(&dir, &["diff", "--numstat", "--", chemin_str]) {
+        let mut champs = sortie.split_whitespace();
+        if let (Some(ajouts), Some(suppressions)) = (champs.next(), champs.next()) {
+            return Some(format!("+{ajouts} −{suppressions}"));
+        }
+    }
+    let statut = git(&dir, &["status", "--porcelain", "--", chemin_str])?;
+    statut.starts_with("??").then(|| "nouveau fichier".to_string())
+}
+
+/// Texte de la commande `.diff` : résumé puis patch (80 lignes au plus).
+pub fn diff_depot() -> String {
+    let dir = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(_) => return "Dossier courant introuvable.".to_string(),
+    };
+    let Some(resume) = git(&dir, &["diff", "--stat"]) else {
+        return "Pas de dépôt Git dans le dossier courant.".to_string();
+    };
+    if resume.is_empty() {
+        return "Aucune modification suivie depuis le dernier commit.".to_string();
+    }
+    let patch = git(&dir, &["diff"]).unwrap_or_default();
+    let lignes: Vec<&str> = patch.lines().collect();
+    let mut texte = vec![resume];
+    texte.extend(lignes.iter().take(80).map(|l| l.to_string()));
+    if lignes.len() > 80 {
+        texte.push(format!("… {} lignes de patch masquées", lignes.len() - 80));
+    }
+    texte.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +214,26 @@ mod tests {
         // Seconde annulation : a.txt revient à v1.
         annuler().unwrap();
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "v1");
+        let _ = std::fs::remove_dir_all(&dir_temp);
+    }
+
+    #[test]
+    fn resume_fichier_compte_les_lignes_modifiees() {
+        if !git_disponible() {
+            return;
+        }
+        let dir_temp = dossier_temporaire("resume");
+        let dir = dir_temp.as_path();
+        git_test(dir, &["init", "-q"]);
+        let a = dir.join("a.txt");
+        std::fs::write(&a, "un\ndeux\n").unwrap();
+        git_test(dir, &["add", "a.txt"]);
+        git_test(dir, &["commit", "-q", "-m", "init"]);
+        std::fs::write(&a, "un\ntrois\nquatre\n").unwrap();
+        assert_eq!(resume_fichier(&a).as_deref(), Some("+2 −1"));
+        let nouveau = dir.join("b.txt");
+        std::fs::write(&nouveau, "x").unwrap();
+        assert_eq!(resume_fichier(&nouveau).as_deref(), Some("nouveau fichier"));
         let _ = std::fs::remove_dir_all(&dir_temp);
     }
 

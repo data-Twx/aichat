@@ -1049,6 +1049,7 @@ pub async fn run_tui(
                             ".perm" => Some(config.read().perm_info()),
                             ".undo" => Some(crate::snapshot::annuler_confirme()),
                             ".todo" => Some(crate::todo::texte()),
+                            ".diff" => Some(crate::snapshot::diff_depot()),
                             ".copy" => Some(copier_derniere_reponse(config)),
                             ".info" => config.read().sysinfo().ok(),
                             ".info session" => config.read().session_info().ok(),
