@@ -2493,6 +2493,15 @@ impl Config {
         Ok(())
     }
 
+    /// Recharge à chaud les serveurs et outils MCP dans la session en cours.
+    pub fn recharger_mcp(&mut self) -> Result<usize> {
+        crate::mcp::charger()?;
+        let decls = crate::mcp::declarations();
+        let total = decls.len();
+        self.functions.remplacer_prefixe("mcp__", decls);
+        Ok(total)
+    }
+
     pub(crate) fn setup_model(&mut self) -> Result<()> {
         let mut model_id = self.model_id.clone();
         if model_id.is_empty() {

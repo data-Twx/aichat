@@ -161,6 +161,12 @@ impl Functions {
         }
     }
 
+    /// Remplace toutes les déclarations dont le nom commence par `prefixe` (rechargement MCP à chaud).
+    pub fn remplacer_prefixe(&mut self, prefixe: &str, nouvelles: Vec<FunctionDeclaration>) {
+        self.declarations.retain(|d| !d.name.starts_with(prefixe));
+        self.ajouter(nouvelles);
+    }
+
     pub fn find(&self, name: &str) -> Option<&FunctionDeclaration> {
         self.declarations.iter().find(|v| v.name == name)
     }

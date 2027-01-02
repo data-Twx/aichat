@@ -36,7 +36,7 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 41]> = LazyLock::new(|| {
         ReplCommand::new(".tools", "Lister les outils du rôle ou agent actif", AssertState::pass()),
         ReplCommand::new(
             ".mcp",
-            "Lister les serveurs MCP ; .mcp ajouter|retirer <nom>",
+            "Gérer les serveurs MCP (.mcp recharger|ajouter|retirer)",
             AssertState::pass(),
         ),
         ReplCommand::new(".info", "Afficher les informations système", AssertState::pass()),
@@ -225,7 +225,7 @@ pub async fn run_repl_command(
         Some((cmd, args)) => match cmd {
             ".help" => dump_repl_help(config),
             ".tools" => println!("{}", tools_help(config)),
-            ".mcp" => println!("{}", crate::mcp::texte_commande(args)?),
+            ".mcp" => println!("{}", crate::mcp::texte_commande(config, args)?),
             ".info" => match args {
                 Some("session") => {
                     let info = config.read().session_info()?;
@@ -615,6 +615,7 @@ async fn ask_avec_progres(
 
     let _tour_guard = TourEnCoursGuard;
     let mut files = vec![];
+    let mut patinage = SuiviPatinage::default();
     let cwd = std::env::current_dir()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|_| "?".into());
@@ -628,7 +629,7 @@ async fn ask_avec_progres(
         let client = input.create_client()?;
         config.write().before_chat_completion(&input)?;
         let en_direct = progres.is_some() && input.stream();
-        let (output, tool_results) = match (&progres, en_direct) {
+        let (output, mut tool_results) = match (&progres, en_direct) {
             (Some(tx), true) => {
                 call_chat_completions_live(&input, client.as_ref(), abort_signal.clone(), tx.clone())
                     .await?
@@ -654,7 +655,10 @@ async fn ask_avec_progres(
             Config::maybe_compress_session(config.clone());
             return Ok(files);
         }
-        for result in &tool_results {
+        for result in &mut tool_results {
+            if let Some(alerte) = patinage.observer(result) {
+                emettre(&mut files, &progres, alerte);
+            }
             emettre(&mut files, &progres, ligne_outil_avec_contexte(result, tour, &cwd));
             // Commande refusée : pas de code de retour, donc pas de cadre de sortie vide.
             // En direct (TUI), la sortie a déjà été diffusée au fil de l’eau pendant cmd_run.
@@ -708,6 +712,43 @@ fn emettre(
         let _ = tx.send(Progres::Ligne(ligne.clone()));
     }
     files.push(ligne);
+}
+
+/// Détecte la répétition à l’identique d’un même appel d’outil sur plusieurs tours (patinage).
+#[derive(Default)]
+struct SuiviPatinage {
+    historique: Vec<(String, bool)>,
+}
+
+impl SuiviPatinage {
+    fn observer(&mut self, result: &mut crate::function::ToolResult) -> Option<String> {
+        let cle = format!("{}:{}", result.call.name, result.call.arguments);
+        let echec = result.output.get("error").is_some()
+            || result.output.get("code").and_then(|v| v.as_i64()).is_some_and(|c| c != 0);
+        let total_memes = self.historique.iter().filter(|(k, _)| k == &cle).count() + 1;
+        let echecs_memes = self
+            .historique
+            .iter()
+            .filter(|(k, err)| k == &cle && *err)
+            .count()
+            + usize::from(echec);
+        self.historique.push((cle, echec));
+
+        if (echec && echecs_memes >= 2) || total_memes >= 3 {
+            let conseil = format!(
+                "Patinage détecté : l’appel « {} » a déjà été exécuté {total_memes} fois avec les mêmes arguments. Ne répète pas cet appel à l’identique : relis le contexte précis (fs_read avec debut/fin ou fs_grep), adapte ton approche ou explique le blocage à l’utilisateur.",
+                result.call.name
+            );
+            if let Some(objet) = result.output.as_object_mut() {
+                objet.insert("avertissement_harnais".to_string(), serde_json::Value::String(conseil));
+            }
+            return Some(format!(
+                "⚠ Patinage détecté sur {} ({}× identique) — rappel injecté au modèle",
+                result.call.name, total_memes
+            ));
+        }
+        None
+    }
 }
 
 /// Sortie d’une commande shell dans un encadré : code de retour, puis les dernières lignes.
@@ -1226,6 +1267,32 @@ mod tests_outils {
         assert!(hint.contains("Objectif : Corriger le test qui échoue"));
         assert!(hint.contains("Dernier outil : ⚙ cmd_run cargo test — ✗ erreur"));
         assert!(hint.contains("sans refaire les étapes déjà réussies"));
+    }
+
+    #[test]
+    fn suivi_patinage_injecte_un_rappel_apres_deux_echecs_ou_trois_appels_identiques() {
+        let mut suivi = SuiviPatinage::default();
+        let mut echec1 = ToolResult::new(
+            ToolCall::new("fs_edit".into(), json!({"path": "a.rs", "old": "x", "new": "y"}), None),
+            json!({"error": "introuvable"}),
+        );
+        assert!(suivi.observer(&mut echec1).is_none());
+
+        let mut echec2 = echec1.clone();
+        let alerte = suivi.observer(&mut echec2);
+        assert!(alerte.is_some());
+        assert!(echec2.output["avertissement_harnais"]
+            .as_str()
+            .unwrap()
+            .contains("Patinage détecté"));
+
+        let mut lecture = ToolResult::new(
+            ToolCall::new("fs_read".into(), json!({"path": "b.rs"}), None),
+            json!({"path": "b.rs", "content": "ok"}),
+        );
+        assert!(suivi.observer(&mut lecture.clone()).is_none());
+        assert!(suivi.observer(&mut lecture.clone()).is_none());
+        assert!(suivi.observer(&mut lecture).is_some());
     }
 }
 

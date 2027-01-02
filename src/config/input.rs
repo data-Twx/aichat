@@ -303,6 +303,16 @@ impl Input {
         &self.role
     }
 
+    pub fn tools_autorises(&self) -> std::collections::HashSet<String> {
+        self.config
+            .read()
+            .select_functions(self.role())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| f.name)
+            .collect()
+    }
+
     pub fn session<'a>(&self, session: &'a Option<Session>) -> Option<&'a Session> {
         if self.with_session {
             session.as_ref()

@@ -5,7 +5,7 @@
 //! Chaque outil d’un serveur est exposé au modèle sous le nom `mcp__<serveur>__<outil>`.
 //! Chaque appel d’outil MCP demande la confirmation de l’utilisateur.
 
-use crate::config::Config;
+use crate::config::{Config, GlobalConfig};
 use crate::function::{FunctionDeclaration, JsonSchema};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -292,12 +292,16 @@ pub fn appeler(nom: &str, arguments: &Value) -> Result<Value> {
     Ok(json!({"serveur": entree.serveur, "outil": entree.outil, "sortie": texte}))
 }
 
-/// Commande `.mcp` : liste les serveurs et outils, ajoute ou retire un serveur de `mcp.json`.
+/// Commande `.mcp` : liste les serveurs et outils, recharge à chaud, ajoute ou retire un serveur.
 /// Renvoie le texte à afficher (REPL ou conversation du TUI).
-pub fn texte_commande(args: Option<&str>) -> Result<String> {
+pub fn texte_commande(config: &GlobalConfig, args: Option<&str>) -> Result<String> {
     let mut morceaux = args.unwrap_or_default().split_whitespace();
     match morceaux.next() {
         None => afficher_etat(),
+        Some("recharger") => {
+            let total = config.write().recharger_mcp()?;
+            Ok(format!("✓ MCP rechargé à chaud ({total} outil(s))\n{}", afficher_etat()?))
+        }
         Some("ajouter") => {
             let nom = morceaux.next().ok_or_else(|| anyhow!("Usage : .mcp ajouter <nom> <commande> [args…]"))?;
             let commande = morceaux.next().ok_or_else(|| anyhow!("Usage : .mcp ajouter <nom> <commande> [args…]"))?;
@@ -310,7 +314,8 @@ pub fn texte_commande(args: Option<&str>) -> Result<String> {
                 .ok_or_else(|| anyhow!("mcp.json : « mcpServers » doit être un objet"))?;
             serveurs.insert(nom.to_string(), json!({"command": commande, "args": arguments}));
             ecrire_json(&racine)?;
-            Ok(format!("Serveur MCP « {nom} » ajouté. Relancez aichat-code pour le charger."))
+            let total = config.write().recharger_mcp()?;
+            Ok(format!("✓ Serveur MCP « {nom} » ajouté et chargé à chaud ({total} outil(s) actif(s))."))
         }
         Some("retirer") => {
             let nom = morceaux.next().ok_or_else(|| anyhow!("Usage : .mcp retirer <nom>"))?;
@@ -324,9 +329,10 @@ pub fn texte_commande(args: Option<&str>) -> Result<String> {
                 bail!("Serveur MCP introuvable : {nom}");
             }
             ecrire_json(&racine)?;
-            Ok(format!("Serveur MCP « {nom} » retiré. Relancez aichat-code pour appliquer."))
+            let total = config.write().recharger_mcp()?;
+            Ok(format!("✓ Serveur MCP « {nom} » retiré à chaud ({total} outil(s) restant(s))."))
         }
-        Some(autre) => bail!("Sous-commande inconnue : {autre}. Usage : .mcp [ajouter|retirer]"),
+        Some(autre) => bail!("Sous-commande inconnue : {autre}. Usage : .mcp [recharger|ajouter|retirer]"),
     }
 }
 
@@ -366,12 +372,12 @@ fn afficher_etat() -> Result<String> {
             sortie.push_str(&format!("✗ {nom} : {message}\n"));
         } else if etat.serveurs.contains_key(nom) {
             let outils: Vec<&Entree> = etat.outils.iter().filter(|e| &e.serveur == nom).collect();
-            sortie.push_str(&format!("✓ {nom} : {} outil(s) (chargé au démarrage)\n", outils.len()));
+            sortie.push_str(&format!("✓ {nom} : {} outil(s)\n", outils.len()));
             for outil in outils {
                 sortie.push_str(&format!("    {}  {}\n", outil.exposé, outil.description));
             }
         } else {
-            sortie.push_str(&format!("· {nom} : non chargé (relancez aichat-code)\n"));
+            sortie.push_str(&format!("· {nom} : non chargé (tapez .mcp recharger)\n"));
         }
     }
     Ok(sortie.trim_end().to_string())

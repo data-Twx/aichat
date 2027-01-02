@@ -424,10 +424,13 @@ pub async fn call_chat_completions(
         Ok(ret) => {
             let ChatCompletionsOutput {
                 mut text,
-                tool_calls,
+                mut tool_calls,
                 ..
             } = ret;
-            if !text.is_empty() {
+            if tool_calls.is_empty() {
+                tool_calls = rattraper_appels_texte(&text, &input.tools_autorises());
+            }
+            if !text.is_empty() && tool_calls.is_empty() {
                 if extract_code {
                     text = extract_code_block(&strip_think_tag(&text)).to_string();
                 }
@@ -460,7 +463,10 @@ pub async fn call_chat_completions_streaming(
 
     render_ret?;
 
-    let (text, tool_calls) = handler.take();
+    let (text, mut tool_calls) = handler.take();
+    if tool_calls.is_empty() {
+        tool_calls = rattraper_appels_texte(&text, &input.tools_autorises());
+    }
     match send_ret {
         Ok(_) => {
             if !text.is_empty() && !text.ends_with('\n') {
@@ -523,15 +529,172 @@ pub async fn call_chat_completions_live(
         }
     };
 
-    let ((ret, aborted, (text, tool_calls)), _) = tokio::join!(envoi, transmission);
+    let ((ret, aborted, (text, mut tool_calls)), _) = tokio::join!(envoi, transmission);
     if aborted {
         bail!("Interrompu.");
     }
     ret?;
+    if tool_calls.is_empty() {
+        tool_calls = rattraper_appels_texte(&text, &input.tools_autorises());
+    }
     Ok((
         text,
         eval_tool_calls_with_progres(client.global_config(), tool_calls, Some(progres)).await?,
     ))
+}
+
+/// Rattrape les appels d’outils écrits en texte brut (JSON, ```json ou <tool_call>) par certains
+/// modèles locaux lorsque le serveur d’inférence n’a pas rempli `tool_calls`.
+/// Seuls les outils explicitement autorisés pour le rôle/agent actif sont retenus.
+pub(crate) fn rattraper_appels_texte(
+    texte: &str,
+    autorises: &std::collections::HashSet<String>,
+) -> Vec<ToolCall> {
+    if autorises.is_empty() {
+        return vec![];
+    }
+    let propre = strip_think_tag(texte);
+    let propre = propre.trim();
+    if propre.is_empty() {
+        return vec![];
+    }
+
+    // 1. Balises dédiées <tool_call>…</tool_call> ou <function_call>…</function_call>.
+    let mut appels = vec![];
+    for (ouvrante, fermante) in [("<tool_call>", "</tool_call>"), ("<function_call>", "</function_call>")] {
+        let mut reste = propre;
+        while let Some(debut) = reste.find(ouvrante) {
+            let apres = &reste[debut + ouvrante.len()..];
+            let Some(fin) = apres.find(fermante) else {
+                break;
+            };
+            collecter_json_appels(apres[..fin].trim(), autorises, &mut appels);
+            reste = &apres[fin + fermante.len()..];
+        }
+    }
+    if !appels.is_empty() {
+        return numeroter_appels_rattrapes(appels);
+    }
+
+    // 2. Objet ou tableau JSON nu couvrant toute la réponse.
+    if (propre.starts_with('{') && propre.ends_with('}'))
+        || (propre.starts_with('[') && propre.ends_with(']'))
+    {
+        collecter_json_appels(propre, autorises, &mut appels);
+        if !appels.is_empty() {
+            return numeroter_appels_rattrapes(appels);
+        }
+    }
+
+    // 3. Bloc Markdown ```json / ```tool_call accompagné d’une courte annonce (pas un long exposé).
+    let mut hors_bloc = String::new();
+    let mut dans_bloc = false;
+    let mut bloc_courant = String::new();
+    let mut blocs_candidats = vec![];
+    for ligne in propre.lines() {
+        let t = ligne.trim_start();
+        if let Some(etiquette) = t.strip_prefix("```") {
+            if dans_bloc {
+                blocs_candidats.push(std::mem::take(&mut bloc_courant));
+            } else {
+                let tag = etiquette.trim().to_ascii_lowercase();
+                if !matches!(tag.as_str(), "" | "json" | "tool_call" | "tool") {
+                    dans_bloc = true;
+                    bloc_courant.clear();
+                    continue;
+                }
+            }
+            dans_bloc = !dans_bloc;
+        } else if dans_bloc {
+            bloc_courant.push_str(ligne);
+            bloc_courant.push('\n');
+        } else {
+            hors_bloc.push_str(ligne);
+            hors_bloc.push('\n');
+        }
+    }
+    if hors_bloc.trim().chars().count() <= 240 {
+        for candidat in blocs_candidats {
+            collecter_json_appels(candidat.trim(), autorises, &mut appels);
+        }
+    }
+    numeroter_appels_rattrapes(appels)
+}
+
+fn collecter_json_appels(
+    candidat: &str,
+    autorises: &std::collections::HashSet<String>,
+    sortie: &mut Vec<ToolCall>,
+) {
+    let Ok(valeur) = serde_json::from_str::<Value>(candidat) else {
+        return;
+    };
+    match valeur {
+        Value::Array(items) => {
+            for item in items {
+                if let Some(appel) = convertir_objet_appel(&item, autorises) {
+                    sortie.push(appel);
+                }
+            }
+        }
+        Value::Object(_) => {
+            if let Some( liste ) = valeur.get("tool_calls").and_then(|v| v.as_array()) {
+                for item in liste {
+                    if let Some(appel) = convertir_objet_appel(item, autorises) {
+                        sortie.push(appel);
+                    }
+                }
+            } else if let Some(appel) = convertir_objet_appel(&valeur, autorises) {
+                sortie.push(appel);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn convertir_objet_appel(
+    valeur: &Value,
+    autorises: &std::collections::HashSet<String>,
+) -> Option<ToolCall> {
+    let objet = valeur.as_object()?;
+    let cible = objet
+        .get("function")
+        .and_then(|v| v.as_object())
+        .unwrap_or(objet);
+    let nom = cible
+        .get("name")
+        .or_else(|| cible.get("tool"))
+        .or_else(|| cible.get("tool_name"))
+        .and_then(|v| v.as_str())?;
+    if !autorises.contains(nom) {
+        return None;
+    }
+    let arguments_bruts = cible
+        .get("arguments")
+        .or_else(|| cible.get("parameters"))
+        .or_else(|| cible.get("args"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let arguments = match arguments_bruts {
+        Value::Object(_) => arguments_bruts,
+        Value::String(texte) => serde_json::from_str::<Value>(&texte).ok().filter(|v| v.is_object())?,
+        Value::Null => json!({}),
+        _ => return None,
+    };
+    let id = objet
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    Some(ToolCall::new(nom.to_string(), arguments, id))
+}
+
+fn numeroter_appels_rattrapes(mut appels: Vec<ToolCall>) -> Vec<ToolCall> {
+    for (i, appel) in appels.iter_mut().enumerate() {
+        if appel.id.is_none() {
+            appel.id = Some(format!("texte_call_{}", i + 1));
+        }
+    }
+    appels
 }
 
 const BALISE_RAISONNEMENT: &str = "<think>";
@@ -941,5 +1104,39 @@ mod tests_reflexion {
             .iter()
             .any(|evt| matches!(evt, Progres::Partiel(p) if p == "aichat> Bonj")));
         assert_eq!(lignes(&recus), vec!["aichat> Bonjour"]);
+    }
+
+    #[test]
+    fn rattrapage_appels_texte_accepte_les_formats_locaux_et_filtre_les_outils() {
+        let autorises: std::collections::HashSet<String> =
+            ["fs_read", "fs_grep"].into_iter().map(str::to_string).collect();
+
+        // 1. Balise <tool_call> (Qwen / Hermes)
+        let qwen = "<think>je cherche</think>\n<tool_call>\n{\"name\": \"fs_read\", \"arguments\": {\"path\": \"Cargo.toml\"}}\n</tool_call>";
+        let appels = rattraper_appels_texte(qwen, &autorises);
+        assert_eq!(appels.len(), 1);
+        assert_eq!(appels[0].name, "fs_read");
+        assert_eq!(appels[0].arguments["path"], "Cargo.toml");
+
+        // 2. JSON nu
+        let nu = "{\"tool\": \"fs_grep\", \"arguments\": {\"motif\": \"main\"}}";
+        let appels = rattraper_appels_texte(nu, &autorises);
+        assert_eq!(appels.len(), 1);
+        assert_eq!(appels[0].name, "fs_grep");
+
+        // 3. Bloc ```json avec courte annonce
+        let bloc = "Je lis le fichier :\n```json\n{\"name\": \"fs_read\", \"arguments\": {\"path\": \"a.rs\"}}\n```";
+        assert_eq!(rattraper_appels_texte(bloc, &autorises).len(), 1);
+
+        // 4. Outil non autorisé pour cet agent (ex: cmd_run chez analyst) -> ignoré !
+        let interdit = "<tool_call>{\"name\": \"cmd_run\", \"arguments\": {\"commande\": \"ls\"}}</tool_call>";
+        assert!(rattraper_appels_texte(interdit, &autorises).is_empty());
+
+        // 5. Long exposé documentaire contenant un exemple ```json -> ignoré !
+        let expose = format!(
+            "{}\n```json\n{{\"name\": \"fs_read\", \"arguments\": {{\"path\": \"a.rs\"}}}}\n```",
+            "Explication détaillée. ".repeat(20)
+        );
+        assert!(rattraper_appels_texte(&expose, &autorises).is_empty());
     }
 }

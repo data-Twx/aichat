@@ -1211,7 +1211,7 @@ pub async fn run_tui(
                             }
                             _ if trimmed == ".mcp" || trimmed.starts_with(".mcp ") => {
                                 let args = trimmed.strip_prefix(".mcp").map(str::trim).filter(|v| !v.is_empty());
-                                Some(match crate::mcp::texte_commande(args) {
+                                Some(match crate::mcp::texte_commande(config, args) {
                                     Ok(texte) => texte,
                                     Err(err) => format!("Erreur : {err:#}"),
                                 })

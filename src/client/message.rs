@@ -205,6 +205,7 @@ pub fn patch_messages(messages: &mut Vec<Message>, model: &Model) {
     if messages.is_empty() {
         return;
     }
+    elaguer_anciennes_sorties_outils(messages);
     if let Some(prefix) = model.system_prompt_prefix() {
         if messages[0].role.is_system() {
             messages[0].merge_system(MessageContent::Text(prefix.to_string()));
@@ -232,4 +233,93 @@ pub fn extract_system_message(messages: &mut Vec<Message>) -> Option<String> {
         return Some(system_message.content.to_text());
     }
     None
+}
+
+/// Nombre de résultats d’outils récents gardés intacts avant l’élagage des vieilles sorties.
+const RESULTATS_RECENTS_INTACTS: usize = 4;
+/// Seuil (en caractères) au-delà duquel une ancienne sortie d’outil est compactée.
+const SEUIL_ELAGAGE_SORTIE: usize = 1_500;
+const APERCU_LIGNES_ELAGAGE: usize = 6;
+
+/// Compacte les sorties volumineuses des anciens appels d’outils (copie envoyée au modèle uniquement).
+fn elaguer_anciennes_sorties_outils(messages: &mut [Message]) {
+    let total: usize = messages
+        .iter()
+        .filter_map(|m| match &m.content {
+            MessageContent::ToolCalls(tc) => Some(tc.tool_results.len()),
+            _ => None,
+        })
+        .sum();
+    if total <= RESULTATS_RECENTS_INTACTS {
+        return;
+    }
+    let limite = total - RESULTATS_RECENTS_INTACTS;
+    let mut index = 0usize;
+    for message in messages.iter_mut() {
+        let MessageContent::ToolCalls(tc) = &mut message.content else {
+            continue;
+        };
+        for res in &mut tc.tool_results {
+            if index < limite {
+                compacter_sortie_outil(&res.call.name, &mut res.output);
+            }
+            index += 1;
+        }
+    }
+}
+
+fn compacter_sortie_outil(nom_outil: &str, sortie: &mut serde_json::Value) {
+    let Some(objet) = sortie.as_object_mut() else {
+        return;
+    };
+    for champ in ["content", "sortie"] {
+        let Some(texte) = objet.get(champ).and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let nb_chars = texte.chars().count();
+        if nb_chars <= SEUIL_ELAGAGE_SORTIE {
+            continue;
+        }
+        let apercu: String = texte
+            .lines()
+            .take(APERCU_LIGNES_ELAGAGE)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let resume = format!(
+            "{apercu}\n[… sortie ancienne de {nom_outil} ({nb_chars} caractères) élaguée pour préserver le contexte ; relire par plage debut/fin si nécessaire]"
+        );
+        objet.insert(champ.to_string(), serde_json::Value::String(resume));
+    }
+}
+
+#[cfg(test)]
+mod tests_elagage {
+    use super::*;
+    use crate::function::{ToolCall, ToolResult};
+    use serde_json::json;
+
+    #[test]
+    fn elague_les_anciennes_grosses_sorties_et_garde_les_quatre_dernieres_intactes() {
+        let gros = "ligne\n".repeat(400); // > 1500 caractères
+        let mut results = vec![];
+        for i in 0..6 {
+            results.push(ToolResult::new(
+                ToolCall::new("fs_read".into(), json!({"path": format!("f{i}.rs")}), Some(format!("c{i}"))),
+                json!({"path": format!("f{i}.rs"), "content": gros}),
+            ));
+        }
+        let mut messages = vec![Message::new(
+            MessageRole::Assistant,
+            MessageContent::ToolCalls(MessageContentToolCalls::new(results, String::new())),
+        )];
+        elaguer_anciennes_sorties_outils(&mut messages);
+        let MessageContent::ToolCalls(tc) = &messages[0].content else {
+            panic!("attendu ToolCalls");
+        };
+        assert!(tc.tool_results[0].output["content"].as_str().unwrap().contains("élaguée"));
+        assert!(tc.tool_results[1].output["content"].as_str().unwrap().contains("élaguée"));
+        for recent in &tc.tool_results[2..6] {
+            assert_eq!(recent.output["content"].as_str().unwrap(), gros);
+        }
+    }
 }
