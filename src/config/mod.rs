@@ -1813,6 +1813,29 @@ impl Config {
         Ok(())
     }
 
+    /// Change d’agent sans quitter la conversation : la session reste et reçoit la consigne du nouvel agent.
+    pub fn changer_agent_en_gardant_session(&mut self, agent: Agent) -> Result<()> {
+        if self.session.is_none() {
+            bail!("Aucune conversation à conserver");
+        }
+        self.agent.take();
+        self.rag.take();
+        let role = agent.to_role();
+        self.rag = agent.rag();
+        self.agent = Some(agent);
+        if let Some(session) = self.session.as_mut() {
+            session.remplacer_consigne(role.prompt());
+            session.set_role(role);
+        }
+        self.init_agent_session_variables(false)?;
+        // Une conversation temporaire reste non sauvegardée, comme avant.
+        let nommee = self.session.as_ref().is_some_and(|s| s.name() != TEMP_SESSION_NAME);
+        if nommee {
+            self.save_session(None)?;
+        }
+        Ok(())
+    }
+
     pub fn exit_agent(&mut self) -> Result<()> {
         self.exit_session()?;
         if self.agent.take().is_some() {
@@ -1939,6 +1962,14 @@ impl Config {
                             )
                         } else if declaration_names.contains(item) {
                             tool_names.insert(item.to_string());
+                        }
+                        // Lecture seule : qui peut lire peut aussi chercher et consulter l’historique Git.
+                        if item == "fs_read" {
+                            for outil in ["fs_grep", "git_lire"] {
+                                if declaration_names.contains(outil) {
+                                    tool_names.insert(outil.to_string());
+                                }
+                            }
                         }
                     }
                 }

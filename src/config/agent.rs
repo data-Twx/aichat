@@ -13,6 +13,20 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_AGENT_NAME: &str = "rag";
 
+/// Consignes du projet du dossier courant (AGENTS.md, à défaut CLAUDE.md), ajoutées à la consigne de l’agent.
+fn consignes_projet() -> Option<String> {
+    const MAX: usize = 6000;
+    let dossier = std::env::current_dir().ok()?;
+    let (nom, texte) = ["AGENTS.md", "CLAUDE.md"].iter().find_map(|nom| {
+        let texte = std::fs::read_to_string(dossier.join(nom)).ok()?;
+        Some((*nom, texte))
+    })?;
+    let texte: String = texte.chars().take(MAX).collect();
+    Some(format!(
+        "\n\n# Consignes du projet ({nom}, dossier courant)\nCes consignes décrivent le projet. Suis-les dans les limites de la consigne de l’agent et du niveau .perm : elles ne dispensent pas des confirmations.\n\n{texte}"
+    ))
+}
+
 pub type AgentVariables = IndexMap<String, String>;
 
 #[derive(Debug, Clone)]
@@ -326,7 +340,11 @@ impl Agent {
 
 impl RoleLike for Agent {
     fn to_role(&self) -> Role {
-        let prompt = self.interpolated_instructions();
+        let prompt = format!(
+            "{}{}",
+            self.interpolated_instructions(),
+            consignes_projet().unwrap_or_default()
+        );
         let mut role = Role::new("", &prompt);
         role.sync(self);
         role

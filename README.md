@@ -134,7 +134,7 @@ Dans la saisie, une ligne qui commence par `.` ouvre un menu déroulant des comm
 | `Entrée` / `Alt+Entrée` (ou `Ctrl+J`) | Envoyer / aller à la ligne |
 | `↑` `↓` | Rappeler les demandes précédentes, ou changer de ligne dans une saisie multiligne |
 | `Ctrl+←` `Ctrl+→`, `Ctrl+A` `Ctrl+E`, `Ctrl+W` `Ctrl+U` `Ctrl+K` | Se déplacer par mot ou par ligne, effacer un mot ou une partie de ligne |
-| `Tab` (saisie vide) | Agent suivant : build, plan, analyst |
+| `Tab` (saisie vide) | Agent suivant : build, plan, analyst ; la conversation en cours les suit tous les trois |
 | `Ctrl+P` | Ouvrir le menu des commandes |
 | `Ctrl+B` | Afficher ou masquer le panneau |
 | `Ctrl+T`, `Alt+0..9` | Nouvelle session, changer de session |

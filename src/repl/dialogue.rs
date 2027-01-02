@@ -21,6 +21,9 @@ pub static TUI_ACTIF: AtomicBool = AtomicBool::new(false);
 /// Vrai quand une fenêtre a recouvert l’écran depuis le dernier dessin du TUI.
 pub static A_REDESSINER: AtomicBool = AtomicBool::new(false);
 
+/// Vrai pendant qu’une fenêtre de confirmation lit le clavier : le reste de l’interface s’efface.
+pub static OUVERT: AtomicBool = AtomicBool::new(false);
+
 /// Durée pendant laquelle les touches sont ignorées : une frappe en cours ne doit rien valider.
 const GARDE: Duration = Duration::from_millis(400);
 
@@ -35,7 +38,9 @@ pub fn choisir(titre: &str, message: &str, choix: &[(&str, char)]) -> Option<usi
     if !brut {
         crossterm::terminal::enable_raw_mode().ok()?;
     }
+    OUVERT.store(true, Ordering::Relaxed);
     let reponse = boucle(titre, message, choix).ok().flatten();
+    OUVERT.store(false, Ordering::Relaxed);
     if !brut {
         let _ = crossterm::terminal::disable_raw_mode();
     }

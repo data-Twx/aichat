@@ -293,6 +293,20 @@ impl Session {
         self.update_tokens();
     }
 
+    /// Remplace la consigne système de la conversation (changement d’agent).
+    pub fn remplacer_consigne(&mut self, consigne: &str) {
+        let systeme = Message::new(MessageRole::System, MessageContent::Text(consigne.to_string()));
+        match self.messages.first() {
+            Some(premier) if premier.role == MessageRole::System => self.messages[0] = systeme,
+            Some(_) => self.messages.insert(0, systeme),
+            None => {}
+        }
+        self.role_prompt = consigne.to_string();
+        self.agent_instructions = consigne.to_string();
+        self.dirty = true;
+        self.update_tokens();
+    }
+
     pub fn clear_role(&mut self) {
         self.role_name = None;
         self.role_prompt.clear();

@@ -810,6 +810,9 @@ fn lire_pendant_generation(
     avis: &mut Option<String>,
     abort_signal: &AbortSignal,
 ) -> Result<()> {
+    if super::dialogue::OUVERT.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     while event::poll(Duration::ZERO)? {
         match event::read()? {
             Event::Mouse(souris) => {
@@ -823,6 +826,7 @@ fn lire_pendant_generation(
                 let ctrl_c = touche.code == KeyCode::Char('c') && touche.modifiers.contains(KeyModifiers::CONTROL);
                 if touche.code == KeyCode::Esc || ctrl_c {
                     abort_signal.set_ctrlc();
+                    crate::function::interrompre_commandes();
                 } else if touche.code == KeyCode::Enter && touche.modifiers.is_empty() {
                     *avis = Some("Réponse en cours : votre texte est gardé, envoyez-le ensuite".into());
                 } else if !touche_defilement(&touche, saisie.est_vide(), defilement) {
@@ -863,25 +867,47 @@ fn nom_affiche_agent(nom: &str) -> &str {
     }
 }
 
-/// Nombre maximal de lignes de sortie affichées pour une commande `!`.
-const SORTIE_COMMANDE_MAX: usize = 40;
-
-/// Lance une commande tapée avec `!` et renvoie les lignes à afficher dans le chat.
-fn lignes_commande(commande: &str) -> Vec<String> {
-    let resultat = match crate::function::executer_commande(commande) {
-        Ok(resultat) => resultat,
-        Err(err) => return vec![format!("Erreur : {err:#}")],
+/// Lance une commande tapée avec `!` : sa sortie s’affiche au fil de l’eau, Échap l’interrompt.
+async fn suivre_commande(
+    tui: &mut Tui,
+    config: &GlobalConfig,
+    saisie: &mut Saisie,
+    history: &mut Vec<String>,
+    commande: &str,
+    abort_signal: &AbortSignal,
+) -> Result<()> {
+    crate::function::reinitialiser_interruption();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let a_lancer = commande.to_string();
+    let mut tache = tokio::task::spawn_blocking(move || crate::function::executer_commande_avec_flux(&a_lancer, Some(tx)));
+    history.push("┌ sortie".to_string());
+    let mut image = tokio::time::interval(Duration::from_millis(80));
+    image.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let debut = Instant::now();
+    let mut avis: Option<String> = None;
+    let resultat = loop {
+        tokio::select! {
+            res = &mut tache => break res,
+            Some(ligne) = rx.recv() => history.push(format!("│ {ligne}")),
+            _ = image.tick() => {
+                lire_pendant_generation(saisie, &mut tui.defilement, &mut avis, abort_signal)?;
+                let occupe = format!("Commande · {} s · Échap interrompt", debut.elapsed().as_secs());
+                let vue = Vue { occupe: Some(&occupe), avis: avis.as_deref(), ..Default::default() };
+                if !super::dialogue::OUVERT.load(Ordering::Relaxed) {
+                    tui.draw(config, &history[..], saisie, vue)?;
+                }
+            }
+        }
     };
-    let code = resultat["code"].as_i64().unwrap_or(-1);
-    let sortie: Vec<&str> = resultat["sortie"].as_str().unwrap_or("").lines().collect();
-    let mut lignes = vec!["┌ sortie".to_string()];
-    if sortie.len() > SORTIE_COMMANDE_MAX {
-        lignes.push(format!("│ … {} lignes masquées", sortie.len() - SORTIE_COMMANDE_MAX));
+    while let Ok(ligne) = rx.try_recv() {
+        history.push(format!("│ {ligne}"));
     }
-    let debut = sortie.len().saturating_sub(SORTIE_COMMANDE_MAX);
-    lignes.extend(sortie[debut..].iter().map(|ligne| format!("│ {ligne}")));
-    lignes.push(format!("└ code {code}"));
-    lignes
+    match resultat {
+        Ok(Ok(valeur)) => history.push(format!("└ code {}", valeur["code"].as_i64().unwrap_or(-1))),
+        Ok(Err(err)) => history.push(format!("Erreur : {err:#}")),
+        Err(err) => history.push(format!("Erreur : {err}")),
+    }
+    Ok(())
 }
 
 /// Copie la dernière réponse dans le presse-papiers (commande `.copy` du TUI).
@@ -909,10 +935,24 @@ fn agent_suivant(actuel: Option<&str>) -> &'static str {
     }
 }
 
-/// Passe à l’agent suivant du cycle : quitte l’agent actif, puis lance le suivant.
+/// Passe à l’agent suivant du cycle. Une conversation en cours suit l’agent ; sans conversation, l’agent repart de zéro.
 async fn cycle_agent(config: &GlobalConfig, history: &mut Vec<String>, abort_signal: &AbortSignal) {
     let actuel = config.read().agent.as_ref().map(|agent| agent.name().to_string());
     let suivant = agent_suivant(actuel.as_deref());
+    let conversation = config.read().session.is_some();
+    if actuel.is_some() && conversation {
+        match crate::config::Agent::init(config, suivant, abort_signal.clone()).await {
+            Ok(agent) => match config.write().changer_agent_en_gardant_session(agent) {
+                Ok(()) => history.push(format!(
+                    "Agent actif : {} · conversation conservée",
+                    nom_affiche_agent(suivant)
+                )),
+                Err(err) => history.push(format!("Erreur : {err:#}")),
+            },
+            Err(err) => history.push(format!("Erreur : {err:#}")),
+        }
+        return;
+    }
     if actuel.is_some() {
         if let Err(err) = config.write().exit_agent() {
             history.push(format!("Erreur : {err:#}"));
@@ -1099,10 +1139,8 @@ pub async fn run_tui(
                     };
                     history.extend(lignes_vous(&line));
                     if let Some(commande) = line.trim().strip_prefix('!').map(str::trim).filter(|c| !c.is_empty()) {
-                        // Commande tapée par l’utilisateur : lancée directement, sans passer par le modèle.
-                        let vue = Vue { occupe: Some("Commande en cours…"), ..Default::default() };
-                        tui.draw(config, &history, &saisie, vue)?;
-                        history.extend(lignes_commande(commande));
+                        // Commande tapée par l’utilisateur : lancée sans passer par le modèle.
+                        suivre_commande(&mut tui, config, &mut saisie, &mut history, commande, &abort_signal).await?;
                         continue;
                     }
                     if let Some((path, infer)) = requested_directory(&line) {
@@ -1223,6 +1261,7 @@ pub async fn run_tui(
                         continue;
                     }
                     abort_signal.reset();
+                    crate::function::reinitialiser_interruption();
                     let input_obj = Input::from_str(config, &line, None);
                     let streamed = input_obj.stream();
                     let (progres_tx, mut progres_rx) = tokio::sync::mpsc::unbounded_channel::<Progres>();
@@ -1245,7 +1284,9 @@ pub async fn run_tui(
                                         avis: avis.as_deref(),
                                         ..Default::default()
                                     };
-                                    tui.draw(config, &vue_avec_direct(&history, &live), &saisie, vue)?;
+                                    if !super::dialogue::OUVERT.load(Ordering::Relaxed) {
+                                        tui.draw(config, &vue_avec_direct(&history, &live), &saisie, vue)?;
+                                    }
                                 }
                             }
                         }
@@ -1256,6 +1297,12 @@ pub async fn run_tui(
                     }
                     // Un outil externe a pu écrire sur l’écran : tout est redessiné.
                     A_REDESSINER.store(true, Ordering::Relaxed);
+                    if result.is_ok() && config.read().agent.as_ref().is_some_and(|a| a.name() == "analyst") {
+                        let reponse = config.read().last_message.as_ref().map(|m| m.output.clone());
+                        if let (Some(reponse), Ok(dossier)) = (reponse, std::env::current_dir()) {
+                            history.extend(crate::citations::rapport(&reponse, &dossier));
+                        }
+                    }
                     match result {
                         Ok(_) if streamed => {}
                         Ok(_) => {
@@ -1409,16 +1456,5 @@ mod tests_cycle_agent {
         assert_eq!(agent_suivant(Some("analyst")), "code");
         assert_eq!(agent_suivant(Some("autre")), "code");
         assert_eq!(nom_affiche_agent("code"), "build");
-    }
-}
-
-#[cfg(test)]
-mod tests_commande_bang {
-    use super::*;
-
-    #[test]
-    fn commande_bang_affiche_sortie_et_code_de_retour() {
-        let lignes = lignes_commande("echo bonjour; exit 3");
-        assert_eq!(lignes, vec!["┌ sortie", "│ bonjour", "└ code 3"]);
     }
 }

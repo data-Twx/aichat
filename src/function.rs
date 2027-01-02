@@ -21,22 +21,58 @@ const PATH_SEP: &str = ";";
 #[cfg(not(windows))]
 const PATH_SEP: &str = ":";
 
-pub fn eval_tool_calls(config: &GlobalConfig, mut calls: Vec<ToolCall>) -> Result<Vec<ToolResult>> {
-    let mut output = vec![];
-    if calls.is_empty() {
-        return Ok(output);
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn eval_tool_calls(config: &GlobalConfig, calls: Vec<ToolCall>) -> Result<Vec<ToolResult>> {
+    let calls = preparer_appels(calls)?;
+    let valeurs = calls
+        .into_iter()
+        .map(|call| {
+            let valeur = match call.eval(config) {
+                Ok(value) => value,
+                Err(err) => erreur_outil(&call.name, &err),
+            };
+            (call, valeur)
+        })
+        .collect();
+    Ok(assembler(valeurs))
+}
+
+/// Comme `eval_tool_calls`, mais chaque outil tourne hors du runtime : l’interface reste
+/// réactive pendant une commande longue ou une confirmation.
+pub async fn eval_tool_calls_async(config: &GlobalConfig, calls: Vec<ToolCall>) -> Result<Vec<ToolResult>> {
+    let calls = preparer_appels(calls)?;
+    let mut valeurs = vec![];
+    for call in calls {
+        let config = config.clone();
+        let couple = tokio::task::spawn_blocking(move || {
+            let valeur = match call.eval(&config) {
+                Ok(value) => value,
+                Err(err) => erreur_outil(&call.name, &err),
+            };
+            (call, valeur)
+        })
+        .await
+        .context("Échec de l’exécution d’un outil")?;
+        valeurs.push(couple);
     }
-    calls = ToolCall::dedup(calls);
+    Ok(assembler(valeurs))
+}
+
+fn preparer_appels(calls: Vec<ToolCall>) -> Result<Vec<ToolCall>> {
+    if calls.is_empty() {
+        return Ok(calls);
+    }
+    let calls = ToolCall::dedup(calls);
     if calls.is_empty() {
         bail!("La requête a été interrompue car une boucle infinie d’appels de fonctions a été détectée.")
     }
+    Ok(calls)
+}
+
+fn assembler(valeurs: Vec<(ToolCall, Value)>) -> Vec<ToolResult> {
+    let mut output = vec![];
     let mut is_all_null = true;
-    for call in calls {
-        // Une erreur d’outil est renvoyée au modèle, qui doit la signaler à l’utilisateur.
-        let mut result = match call.eval(config) {
-            Ok(value) => value,
-            Err(err) => erreur_outil(&call.name, &err),
-        };
+    for (call, mut result) in valeurs {
         if result.is_null() {
             result = json!("DONE");
         } else {
@@ -45,9 +81,10 @@ pub fn eval_tool_calls(config: &GlobalConfig, mut calls: Vec<ToolCall>) -> Resul
         output.push(ToolResult::new(call, result));
     }
     if is_all_null {
-        output = vec![];
+        vec![]
+    } else {
+        output
     }
-    Ok(output)
 }
 
 /// Erreur d’outil normalisée pour le modèle : outil, message exact et piste courte.
@@ -372,7 +409,7 @@ pub fn run_llm_function(
 }
 
 pub fn is_builtin_tool(name: &str) -> bool {
-    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list" | "cmd_run" | "todo")
+    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list" | "fs_grep" | "git_lire" | "cmd_run" | "todo")
 }
 
 fn schema(properties: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonSchema {
@@ -412,7 +449,14 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
         FunctionDeclaration {
             name: "fs_read".to_string(),
             description: "Lire le contenu d’un fichier texte".to_string(),
-            parameters: schema(vec![("path", "string", "Chemin du fichier à lire")], &["path"]),
+            parameters: schema(
+                vec![
+                    ("path", "string", "Chemin du fichier à lire"),
+                    ("debut", "integer", "Premier numéro de ligne à lire (à partir de 1) ; avec fin, les lignes sont numérotées"),
+                    ("fin", "integer", "Dernier numéro de ligne inclus (défaut : 200 lignes après debut)"),
+                ],
+                &["path"],
+            ),
             agent: false,
         },
         FunctionDeclaration {
@@ -435,6 +479,7 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
                     ("path", "string", "Chemin du fichier à modifier"),
                     ("old", "string", "Texte existant à remplacer"),
                     ("new", "string", "Texte de remplacement"),
+                    ("toutes", "boolean", "Remplacer chaque occurrence (défaut : false, refusé si le texte apparaît plusieurs fois)"),
                 ],
                 &["path", "old", "new"],
             ),
@@ -458,6 +503,32 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
                     ("recursif", "boolean", "Lister aussi les sous-dossiers (défaut : false)"),
                 ],
                 &[],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "fs_grep".to_string(),
+            description: "Chercher un texte dans les fichiers d’un dossier : renvoie fichier:ligne et la ligne. Ignore les dossiers générés et les fichiers binaires.".to_string(),
+            parameters: schema(
+                vec![
+                    ("motif", "string", "Texte à chercher (recherche littérale)"),
+                    ("path", "string", "Dossier ou fichier où chercher (défaut : dossier courant)"),
+                    ("insensible", "boolean", "Ignorer la casse (défaut : false)"),
+                ],
+                &["motif"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "git_lire".to_string(),
+            description: "Lire l’historique Git en lecture seule : log, diff, show, blame ou status. Aucune écriture.".to_string(),
+            parameters: schema(
+                vec![
+                    ("action", "string", "log, diff, show, blame ou status"),
+                    ("fichier", "string", "Fichier concerné (optionnel, requis pour blame)"),
+                    ("revision", "string", "Révision, par exemple HEAD~3 ou un hash (optionnel, non pour status)"),
+                ],
+                &["action"],
             ),
             agent: false,
         },
@@ -486,19 +557,26 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
             config.read().perm_guard_read(Path::new(path))?;
             let content = fs::read_to_string(path)
                 .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
+            let debut = args.get("debut").and_then(|v| v.as_u64());
+            let fin = args.get("fin").and_then(|v| v.as_u64());
+            if debut.is_some() || fin.is_some() {
+                return lire_lignes(path, &content, debut, fin);
+            }
             let total = content.chars().count();
+            let lignes_total = content.lines().count();
             let content: String = content.chars().take(LECTURE_MAX_CARACTERES).collect();
             if total > LECTURE_MAX_CARACTERES {
                 return Ok(json!({
                     "path": path,
                     "content": content,
                     "tronque": true,
+                    "lignes_total": lignes_total,
                     "avertissement": format!(
-                        "Fichier tronqué : {LECTURE_MAX_CARACTERES} caractères sur {total}. Lisez-le par parties si nécessaire."
+                        "Fichier tronqué : {LECTURE_MAX_CARACTERES} caractères sur {total}. Relisez une partie avec debut et fin (numéros de lignes)."
                     )
                 }));
             }
-            Ok(json!({"path": path, "content": content}))
+            Ok(json!({"path": path, "content": content, "lignes_total": lignes_total}))
         }
         "fs_write" => {
             let path = arg_str(args, "path", name)?;
@@ -540,6 +618,12 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
             if count == 0 {
                 bail!("Texte à remplacer introuvable dans '{path}'");
             }
+            let toutes = args.get("toutes").and_then(|v| v.as_bool()).unwrap_or(false);
+            if count > 1 && !toutes {
+                bail!(
+                    "Le texte apparaît {count} fois dans '{path}' : ajoutez des lignes autour pour le rendre unique, ou passez toutes=true pour remplacer chaque occurrence."
+                );
+            }
             let updated = content.replace(old, new);
             fs::write(path, &updated)
                 .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
@@ -548,6 +632,105 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
                 sortie["verification"] = json!(verification);
             }
             Ok(sortie)
+        }
+        "fs_grep" => {
+            let motif = arg_str(args, "motif", name)?;
+            if motif.is_empty() {
+                bail!("motif vide pour fs_grep");
+            }
+            let racine = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            config.read().perm_guard_read(Path::new(racine))?;
+            let insensible = args.get("insensible").and_then(|v| v.as_bool()).unwrap_or(false);
+            let motif_cherche = if insensible { motif.to_lowercase() } else { motif.to_string() };
+            let mut trouves: Vec<String> = vec![];
+            let mut parcourus = 0usize;
+            let mut tronque = false;
+            parcourir_fichiers(Path::new(racine), 0, &mut |fichier| {
+                if fs::metadata(fichier).map(|m| m.len()).unwrap_or(0) > GREP_TAILLE_MAX {
+                    return true;
+                }
+                // Fichier binaire ou non UTF-8 : ignoré.
+                let Ok(texte) = fs::read_to_string(fichier) else {
+                    return true;
+                };
+                if texte.contains(' ') {
+                    return true;
+                }
+                parcourus += 1;
+                for (numero, ligne) in texte.lines().enumerate() {
+                    let cible = if insensible { ligne.to_lowercase() } else { ligne.to_string() };
+                    if cible.contains(&motif_cherche) {
+                        let extrait: String = ligne.chars().take(LIGNE_RESULTAT_MAX).collect();
+                        trouves.push(format!("{}:{}: {extrait}", fichier.display(), numero + 1));
+                        if trouves.len() >= GREP_RESULTATS_MAX {
+                            tronque = true;
+                            return false;
+                        }
+                    }
+                }
+                true
+            });
+            Ok(json!({
+                "motif": motif,
+                "resultats": trouves,
+                "fichiers_parcourus": parcourus,
+                "tronque": tronque,
+            }))
+        }
+        "git_lire" => {
+            let action = arg_str(args, "action", name)?;
+            let (sous_commande, mut arguments): (&str, Vec<String>) = match action {
+                "log" => ("log", vec!["--oneline".into(), "-n".into(), "30".into()]),
+                "diff" => ("diff", vec!["--no-ext-diff".into(), "--no-color".into()]),
+                "show" => ("show", vec!["--no-ext-diff".into(), "--no-color".into(), "--stat".into()]),
+                "blame" => ("blame", vec![]),
+                "status" => ("status", vec!["--short".into(), "--branch".into()]),
+                autre => bail!("action inconnue pour git_lire : {autre} (log, diff, show, blame, status)"),
+            };
+            if let Some(revision) = args.get("revision").and_then(|v| v.as_str()).filter(|v| !v.is_empty()) {
+                if action == "status" {
+                    bail!("status n’accepte pas de révision");
+                }
+                // Pas d’option déguisée en révision (--output, etc.).
+                if revision.starts_with('-') || revision.chars().any(char::is_whitespace) {
+                    bail!("révision refusée : {revision}");
+                }
+                arguments.push(revision.to_string());
+            }
+            let fichier = args.get("fichier").and_then(|v| v.as_str()).filter(|v| !v.is_empty());
+            if action == "blame" && fichier.is_none() {
+                bail!("blame demande un fichier");
+            }
+            if let Some(fichier) = fichier {
+                if fichier.starts_with('-') {
+                    bail!("fichier refusé : {fichier}");
+                }
+                config.read().perm_guard_read(Path::new(fichier))?;
+                arguments.push("--".into());
+                arguments.push(fichier.to_string());
+            }
+            let sortie = Command::new("git")
+                .arg("--no-pager")
+                .arg(sous_commande)
+                .args(&arguments)
+                .env("GIT_PAGER", "cat")
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .stdin(Stdio::null())
+                .output()
+                .context("Impossible de lancer git (est-il installé, et le dossier est-il un dépôt ?)")?;
+            let texte = format!(
+                "{}{}",
+                String::from_utf8_lossy(&sortie.stdout),
+                String::from_utf8_lossy(&sortie.stderr)
+            );
+            let tronque = texte.chars().count() > COMMANDE_SORTIE_MAX;
+            let texte: String = texte.chars().take(COMMANDE_SORTIE_MAX).collect();
+            Ok(json!({
+                "action": action,
+                "code": sortie.status.code().unwrap_or(-1),
+                "sortie": texte,
+                "tronque": tronque,
+            }))
         }
         "fs_list" => {
             let path = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
@@ -685,9 +868,38 @@ pub(crate) fn confirmer(message: &str) -> bool {
     matches!(reponse, Ok(true))
 }
 
+/// Arrêt demandé par l’interface (Échap) : les commandes en cours sont arrêtées.
+static INTERRUPTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn interrompre_commandes() {
+    INTERRUPTION.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn reinitialiser_interruption() {
+    INTERRUPTION.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Lance la commande via `sh -c` dans le dossier courant, avec délai et sortie bornée.
 pub(crate) fn executer_commande(commande: &str) -> Result<Value> {
-    let enfant = Command::new("sh")
+    executer_avec(commande, None, &INTERRUPTION)
+}
+
+/// Comme `executer_commande` ; chaque ligne de sortie est envoyée à `direct` dès qu’elle arrive.
+pub(crate) fn executer_commande_avec_flux(
+    commande: &str,
+    direct: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+) -> Result<Value> {
+    executer_avec(commande, direct, &INTERRUPTION)
+}
+
+fn executer_avec(
+    commande: &str,
+    direct: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    interruption: &std::sync::atomic::AtomicBool,
+) -> Result<Value> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::sync::atomic::Ordering;
+    let mut enfant = Command::new("sh")
         .arg("-c")
         .arg(commande)
         .stdin(Stdio::null())
@@ -695,19 +907,55 @@ pub(crate) fn executer_commande(commande: &str) -> Result<Value> {
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("Impossible de lancer la commande : {commande}"))?;
-    let (envoi, reception) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = envoi.send(enfant.wait_with_output());
-    });
-    let sortie = match reception.recv_timeout(COMMANDE_DELAI) {
-        Ok(resultat) => resultat.with_context(|| format!("Échec de la commande : {commande}"))?,
-        Err(_) => bail!("Délai dépassé ({} s) pour la commande : {commande}", COMMANDE_DELAI.as_secs()),
+    let (envoi, reception) = mpsc::channel::<String>();
+    let mut flux: Vec<Box<dyn Read + Send>> = vec![];
+    if let Some(sortie) = enfant.stdout.take() {
+        flux.push(Box::new(sortie));
+    }
+    if let Some(erreurs) = enfant.stderr.take() {
+        flux.push(Box::new(erreurs));
+    }
+    for lecteur in flux {
+        let envoi = envoi.clone();
+        std::thread::spawn(move || {
+            let mut tampon = BufReader::new(lecteur);
+            let mut ligne = Vec::new();
+            while let Ok(octets) = tampon.read_until(b'\n', &mut ligne) {
+                if octets == 0 {
+                    break;
+                }
+                let texte = String::from_utf8_lossy(&ligne).trim_end_matches(['\n', '\r']).to_string();
+                ligne.clear();
+                if envoi.send(texte).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    drop(envoi);
+    let debut = std::time::Instant::now();
+    let mut texte = String::new();
+    let statut = loop {
+        while let Ok(ligne) = reception.try_recv() {
+            transmettre(&mut texte, &direct, ligne);
+        }
+        if let Some(statut) = enfant.try_wait()? {
+            break statut;
+        }
+        if interruption.load(Ordering::Relaxed) {
+            arreter(&mut enfant);
+            bail!("Commande interrompue : {commande}");
+        }
+        if debut.elapsed() >= COMMANDE_DELAI {
+            arreter(&mut enfant);
+            bail!("Délai dépassé ({} s) pour la commande : {commande}", COMMANDE_DELAI.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(30));
     };
-    let texte = format!(
-        "{}{}",
-        String::from_utf8_lossy(&sortie.stdout),
-        String::from_utf8_lossy(&sortie.stderr)
-    );
+    // Fin de sortie : les lecteurs peuvent encore avoir quelques lignes à rendre.
+    while let Ok(ligne) = reception.recv_timeout(Duration::from_millis(300)) {
+        transmettre(&mut texte, &direct, ligne);
+    }
     let total = texte.chars().count();
     let texte: String = if total > COMMANDE_SORTIE_MAX {
         texte.chars().skip(total - COMMANDE_SORTIE_MAX).collect()
@@ -716,10 +964,104 @@ pub(crate) fn executer_commande(commande: &str) -> Result<Value> {
     };
     Ok(json!({
         "commande": commande,
-        "code": sortie.status.code().unwrap_or(-1),
+        "code": statut.code().unwrap_or(-1),
         "sortie": texte,
         "tronque": total > COMMANDE_SORTIE_MAX,
     }))
+}
+
+fn transmettre(texte: &mut String, direct: &Option<tokio::sync::mpsc::UnboundedSender<String>>, ligne: String) {
+    if let Some(direct) = direct {
+        let _ = direct.send(ligne.clone());
+    }
+    texte.push_str(&ligne);
+    texte.push('\n');
+}
+
+fn arreter(enfant: &mut std::process::Child) {
+    let _ = enfant.kill();
+    let _ = enfant.wait();
+}
+
+/// Fichiers parcourus par fs_grep : taille maximale, résultats et profondeur.
+const GREP_TAILLE_MAX: u64 = 1_000_000;
+const GREP_RESULTATS_MAX: usize = 100;
+const GREP_PROFONDEUR_MAX: usize = 8;
+const LIGNE_RESULTAT_MAX: usize = 200;
+/// Lignes renvoyées par fs_read avec debut/fin : 200 par défaut, 400 au plus.
+const LIGNES_PAR_LECTURE: usize = 200;
+const LIGNES_LECTURE_MAX: usize = 400;
+
+/// Lecture par plage de lignes, numérotées « N: texte » pour pouvoir les citer.
+fn lire_lignes(path: &str, contenu: &str, debut: Option<u64>, fin: Option<u64>) -> Result<Value> {
+    let lignes: Vec<&str> = contenu.lines().collect();
+    let total = lignes.len();
+    let debut = debut.unwrap_or(1);
+    if debut == 0 {
+        bail!("debut doit valoir 1 ou plus (numéros de lignes à partir de 1)");
+    }
+    let debut = debut as usize;
+    if debut > total {
+        return Ok(json!({
+            "path": path,
+            "content": "",
+            "lignes_total": total,
+            "avertissement": format!("Le fichier ne compte que {total} lignes."),
+        }));
+    }
+    let fin_demandee = fin.map(|f| f as usize).unwrap_or(debut + LIGNES_PAR_LECTURE - 1);
+    if fin_demandee < debut {
+        bail!("fin ({fin_demandee}) doit être supérieure ou égale à debut ({debut})");
+    }
+    let fin = fin_demandee.min(total).min(debut + LIGNES_LECTURE_MAX - 1);
+    let texte = lignes[debut - 1..fin]
+        .iter()
+        .enumerate()
+        .map(|(i, ligne)| format!("{}: {ligne}", debut + i))
+        .collect::<Vec<_>>()
+        .join("
+");
+    let mut sortie = json!({
+        "path": path,
+        "content": texte,
+        "lignes": format!("{debut}-{fin}"),
+        "lignes_total": total,
+    });
+    if fin < fin_demandee.min(total) {
+        sortie["avertissement"] = json!(format!(
+            "Lecture limitée à {LIGNES_LECTURE_MAX} lignes : demandez la suite à partir de la ligne {}.",
+            fin + 1
+        ));
+    }
+    Ok(sortie)
+}
+
+/// Parcours récursif des fichiers d’un dossier, sans les dossiers générés ni cachés.
+/// `visite` renvoie faux pour arrêter ; la fonction renvoie faux si elle a été arrêtée.
+fn parcourir_fichiers(chemin: &Path, profondeur: usize, visite: &mut dyn FnMut(&Path) -> bool) -> bool {
+    if chemin.is_file() {
+        return visite(chemin);
+    }
+    let Ok(lecture) = fs::read_dir(chemin) else {
+        return true;
+    };
+    let mut entrees: Vec<PathBuf> = lecture.flatten().map(|entree| entree.path()).collect();
+    entrees.sort();
+    for entree in entrees {
+        let nom = entree.file_name().map(|nom| nom.to_string_lossy().into_owned()).unwrap_or_default();
+        if nom.starts_with('.') || DOSSIERS_IGNORES_LISTING.contains(&nom.as_str()) {
+            continue;
+        }
+        let continuer = if entree.is_dir() {
+            profondeur >= GREP_PROFONDEUR_MAX || parcourir_fichiers(&entree, profondeur + 1, visite)
+        } else {
+            !entree.is_file() || visite(&entree)
+        };
+        if !continuer {
+            return false;
+        }
+    }
+    true
 }
 
 /// Limites de lecture et de listing, pour garder les réponses d’outils raisonnables.
@@ -1022,5 +1364,123 @@ mod tests_autorisation_session {
         assert!(autorise_pour_session("cmd:cargo test-unique"));
         assert!(!autorise_pour_session("cmd:cargo test-unique --all"));
         assert!(confirmer_avec_session("?", "", "cmd:cargo test-unique"));
+    }
+}
+
+#[cfg(test)]
+mod tests_outils_lecture {
+    use super::*;
+    use parking_lot::RwLock;
+    use std::sync::Arc;
+
+    fn config_rwx() -> GlobalConfig {
+        let mut cfg = Config::default();
+        cfg.perm_level = "rwx-".to_string();
+        Arc::new(RwLock::new(cfg))
+    }
+
+    fn dossier_test(nom: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aichat-{nom}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn fs_read_par_plage_numerote_les_lignes() {
+        let dir = dossier_test("plage");
+        let fichier = dir.join("a.txt");
+        fs::write(&fichier, "un\ndeux\ntrois\nquatre").unwrap();
+        let out = ToolCall::new("fs_read".into(), json!({"path": fichier, "debut": 2, "fin": 3}), None)
+            .eval(&config_rwx())
+            .unwrap();
+        assert_eq!(out["content"], "2: deux\n3: trois");
+        assert_eq!(out["lignes"], "2-3");
+        assert_eq!(out["lignes_total"], 4);
+        let fin = ToolCall::new("fs_read".into(), json!({"path": fichier, "debut": 9}), None).eval(&config_rwx()).unwrap();
+        assert!(fin["avertissement"].as_str().unwrap().contains("4 lignes"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_grep_trouve_fichier_et_ligne_en_ignorant_les_generes() {
+        let dir = dossier_test("grep");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::create_dir_all(dir.join("target")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "fn a() {}\nlet Somme = 1;\n").unwrap();
+        fs::write(dir.join("target/caché.rs"), "somme").unwrap();
+        let out = ToolCall::new(
+            "fs_grep".into(),
+            json!({"motif": "somme", "path": dir, "insensible": true}),
+            None,
+        )
+        .eval(&config_rwx())
+        .unwrap();
+        let resultats = out["resultats"].as_array().unwrap();
+        assert_eq!(resultats.len(), 1, "{out}");
+        assert!(resultats[0].as_str().unwrap().ends_with("src/lib.rs:2: let Somme = 1;"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_edit_refuse_une_occurrence_multiple_sans_toutes() {
+        let dir = dossier_test("edit");
+        let fichier = dir.join("a.txt");
+        fs::write(&fichier, "x\nx\n").unwrap();
+        let erreur = ToolCall::new("fs_edit".into(), json!({"path": fichier, "old": "x", "new": "y"}), None)
+            .eval(&config_rwx())
+            .unwrap_err()
+            .to_string();
+        assert!(erreur.contains("2 fois"), "{erreur}");
+        assert_eq!(fs::read_to_string(&fichier).unwrap(), "x\nx\n");
+        ToolCall::new("fs_edit".into(), json!({"path": fichier, "old": "x", "new": "y", "toutes": true}), None)
+            .eval(&config_rwx())
+            .unwrap();
+        assert_eq!(fs::read_to_string(&fichier).unwrap(), "y\ny\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_lire_refuse_les_options_deguisees() {
+        let erreur = ToolCall::new("git_lire".into(), json!({"action": "diff", "revision": "--output=/tmp/x"}), None)
+            .eval(&config_rwx())
+            .unwrap_err()
+            .to_string();
+        assert!(erreur.contains("refusée"), "{erreur}");
+        let erreur = ToolCall::new("git_lire".into(), json!({"action": "blame"}), None)
+            .eval(&config_rwx())
+            .unwrap_err()
+            .to_string();
+        assert!(erreur.contains("fichier"), "{erreur}");
+        let erreur = ToolCall::new("git_lire".into(), json!({"action": "push"}), None)
+            .eval(&config_rwx())
+            .unwrap_err()
+            .to_string();
+        assert!(erreur.contains("action inconnue"), "{erreur}");
+    }
+
+    #[test]
+    fn executer_commande_avec_flux_envoie_les_lignes() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let out = executer_commande_avec_flux("echo un; echo deux; exit 2", Some(tx)).unwrap();
+        assert_eq!(out["code"], 2);
+        let mut lignes = vec![];
+        while let Ok(ligne) = rx.try_recv() {
+            lignes.push(ligne);
+        }
+        assert_eq!(lignes, vec!["un", "deux"]);
+    }
+
+    #[test]
+    fn interruption_arrete_une_commande_longue() {
+        let drapeau = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let drapeau_thread = drapeau.clone();
+        let debut = std::time::Instant::now();
+        let fil = std::thread::spawn(move || executer_avec("sleep 20", None, &drapeau_thread));
+        std::thread::sleep(Duration::from_millis(200));
+        drapeau.store(true, std::sync::atomic::Ordering::Relaxed);
+        let resultat = fil.join().unwrap();
+        assert!(resultat.unwrap_err().to_string().contains("interrompue"));
+        assert!(debut.elapsed() < Duration::from_secs(10));
     }
 }
