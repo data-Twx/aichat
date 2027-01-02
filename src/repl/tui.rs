@@ -227,7 +227,7 @@ fn draw(
     let width = width as usize;
     let height = height as usize;
     let width = width.saturating_sub(1);
-    if height < 9 || width < 10 {
+    if height < 10 || width < 10 {
         queue!(out, Clear(ClearType::All), MoveTo(0, 0), Print("> Terminal trop petit pour le TUI"))?;
         out.flush()?;
         return Ok(());
@@ -255,7 +255,7 @@ fn draw(
     let panel_width = if width >= 110 { width * 3 / 10 } else { 0 };
     let chat_width = width - sidebar_width - panel_width;
     // Fenêtres : bordure haute à la ligne 2, bordure basse à height-4, contenu entre les deux.
-    let (haut, bas) = (2usize, height - 5);
+    let (haut, bas) = (2usize, height - 6);
     let (contenu_haut, contenu_rows) = (haut + 1, bas.saturating_sub(haut + 1));
     if sidebar_width > 0 {
         let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
@@ -322,10 +322,10 @@ fn draw(
             queue!(out, MoveTo((x + 1) as u16, (contenu_haut + row) as u16), SetForegroundColor(accent(*color)), Print(texte), ResetColor)?;
         }
     }
-    let menu_rows = menu.len().min(height.saturating_sub(9));
+    let menu_rows = menu.len().min(height.saturating_sub(10));
     let debut = (menu_sel + 1).saturating_sub(menu_rows);
     for (offset, (name, description)) in menu.iter().skip(debut).take(menu_rows).enumerate() {
-        let row = height - 5 - menu_rows + offset;
+        let row = height - 6 - menu_rows + offset;
         let text = truncate(&format!("  {name:<14} {description}"), width);
         queue!(out, MoveTo(0, row as u16), Clear(ClearType::UntilNewLine))?;
         if debut + offset == menu_sel {
@@ -334,10 +334,9 @@ fn draw(
             queue!(out, SetForegroundColor(accent(Color::Cyan)), Print(text), ResetColor)?;
         }
     }
-    // Saisie encadrée comme les autres fenêtres : 3 lignes, la fin du texte reste visible.
-    // Alignée sur la colonne de la conversation, pas sous le Projet ni l’Activité.
+    // Saisie sur deux lignes : la première pour écrire, la seconde pour modèle et débit.
     let (saisie_x, saisie_w) = (sidebar_width, chat_width);
-    cadre(out, saisie_x, height - 4, saisie_w, 3, "Saisie", Color::Green)?;
+    cadre(out, saisie_x, height - 5, saisie_w, 4, "Saisie", Color::Green)?;
     let inner = saisie_w.saturating_sub(4).max(1);
     let (texte, couleur) = if input.is_empty() {
         ("› Tapez ou dictez (Hex) · Entrée envoie".to_string(), Color::DarkGrey)
@@ -345,14 +344,22 @@ fn draw(
         (format!("› {input}"), Color::Green)
     };
     let visible = wrap_line(&texte, inner).pop().unwrap_or_default();
-    queue!(out, MoveTo((saisie_x + 2) as u16, (height - 3) as u16), SetForegroundColor(accent(couleur)), Print(&visible), ResetColor)?;
+    queue!(out, MoveTo((saisie_x + 2) as u16, (height - 4) as u16), SetForegroundColor(accent(couleur)), Print(&visible), ResetColor)?;
     let cursor_x = (saisie_x + 2 + unicode_width::UnicodeWidthStr::width(visible.as_str())).min(saisie_x + saisie_w - 2) as u16;
+    let debit = match crate::client::DEBIT_DERNIER.lock().ok().and_then(|d| *d) {
+        Some(v) => format!("{v:.1} tok/s (estimé)"),
+        None => "— tok/s".to_string(),
+    };
+    let modele = config.read().current_model().id();
+    let infos = format!("{modele}  ·  {debit}");
+    queue!(out, MoveTo((saisie_x + 2) as u16, (height - 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate(&infos, inner)), ResetColor)?;
     queue!(out, MoveTo(0, (height - 1) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width)), ResetColor)?;
     // Laisser le curseur dans la saisie après le dessin du pied de page.
-    queue!(out, MoveTo(cursor_x, (height - 3) as u16), Show, EndSynchronizedUpdate)?;
+    queue!(out, MoveTo(cursor_x, (height - 4) as u16), Show, EndSynchronizedUpdate)?;
     out.flush()?;
     Ok(())
 }
+
 
 /// Fenêtre à bordure arrondie (╭╮╰╯) avec un titre dans la bordure haute.
 fn cadre(out: &mut std::io::Stdout, x: usize, y: usize, w: usize, h: usize, titre: &str, couleur: Color) -> Result<()> {

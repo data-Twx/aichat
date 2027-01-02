@@ -16,7 +16,7 @@ use inquire::{
 use reqwest::{Client as ReqwestClient, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -483,6 +483,9 @@ pub enum Progres {
 
 type Canal = tokio::sync::mpsc::UnboundedSender<Progres>;
 
+/// Débit estimé de la dernière génération en tokens/s (≈ 4 caractères par token).
+pub static DEBIT_DERNIER: Mutex<Option<f64>> = Mutex::new(None);
+
 /// Streaming pour le TUI : raisonnement et réponse arrivent au fil de la génération.
 pub async fn call_chat_completions_live(
     input: &Input,
@@ -498,14 +501,23 @@ pub async fn call_chat_completions_live(
         let aborted = handler.abort().aborted();
         (ret, aborted, handler.take())
     };
+    let debut = std::time::Instant::now();
     let transmission = async {
         let mut flux = FluxDirect::default();
+        let mut octets: usize = 0;
         while let Some(evt) = rx.recv().await {
             if let SseEvent::Text(texte) = evt {
+                octets += texte.len();
                 flux.recevoir(&texte, &progres);
             }
         }
         flux.terminer(&progres);
+        let secondes = debut.elapsed().as_secs_f64();
+        if octets > 0 && secondes > 0.0 {
+            if let Ok(mut debit) = DEBIT_DERNIER.lock() {
+                *debit = Some((octets as f64 / 4.0) / secondes);
+            }
+        }
     };
 
     let ((ret, aborted, (text, tool_calls)), _) = tokio::join!(envoi, transmission);
