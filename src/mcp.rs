@@ -293,7 +293,8 @@ pub fn appeler(nom: &str, arguments: &Value) -> Result<Value> {
 }
 
 /// Commande `.mcp` : liste les serveurs et outils, ajoute ou retire un serveur de `mcp.json`.
-pub fn commande(args: Option<&str>) -> Result<()> {
+/// Renvoie le texte à afficher (REPL ou conversation du TUI).
+pub fn texte_commande(args: Option<&str>) -> Result<String> {
     let mut morceaux = args.unwrap_or_default().split_whitespace();
     match morceaux.next() {
         None => afficher_etat(),
@@ -309,8 +310,7 @@ pub fn commande(args: Option<&str>) -> Result<()> {
                 .ok_or_else(|| anyhow!("mcp.json : « mcpServers » doit être un objet"))?;
             serveurs.insert(nom.to_string(), json!({"command": commande, "args": arguments}));
             ecrire_json(&racine)?;
-            println!("Serveur MCP « {nom} » ajouté. Relancez aichat-code pour le charger.");
-            Ok(())
+            Ok(format!("Serveur MCP « {nom} » ajouté. Relancez aichat-code pour le charger."))
         }
         Some("retirer") => {
             let nom = morceaux.next().ok_or_else(|| anyhow!("Usage : .mcp retirer <nom>"))?;
@@ -324,8 +324,7 @@ pub fn commande(args: Option<&str>) -> Result<()> {
                 bail!("Serveur MCP introuvable : {nom}");
             }
             ecrire_json(&racine)?;
-            println!("Serveur MCP « {nom} » retiré. Relancez aichat-code pour appliquer.");
-            Ok(())
+            Ok(format!("Serveur MCP « {nom} » retiré. Relancez aichat-code pour appliquer."))
         }
         Some(autre) => bail!("Sous-commande inconnue : {autre}. Usage : .mcp [ajouter|retirer]"),
     }
@@ -355,27 +354,27 @@ fn ecrire_json(racine: &Map<String, Value>) -> Result<()> {
         .with_context(|| format!("Impossible d’écrire {}", chemin.display()))
 }
 
-fn afficher_etat() -> Result<()> {
+fn afficher_etat() -> Result<String> {
     let fichier = lire_fichier()?;
     if fichier.serveurs.is_empty() {
-        println!("Aucun serveur MCP. Ajoutez-en avec : .mcp ajouter <nom> <commande> [args…]");
-        return Ok(());
+        return Ok("Aucun serveur MCP. Ajoutez-en avec : .mcp ajouter <nom> <commande> [args…]".to_string());
     }
     let etat = ETAT.lock().map_err(|_| anyhow!("État MCP verrouillé"))?;
+    let mut sortie = String::new();
     for nom in fichier.serveurs.keys() {
         if let Some((_, message)) = etat.erreurs.iter().find(|(n, _)| n == nom) {
-            println!("✗ {nom} : {message}");
+            sortie.push_str(&format!("✗ {nom} : {message}\n"));
         } else if etat.serveurs.contains_key(nom) {
             let outils: Vec<&Entree> = etat.outils.iter().filter(|e| &e.serveur == nom).collect();
-            println!("✓ {nom} : {} outil(s) (chargé au démarrage)", outils.len());
+            sortie.push_str(&format!("✓ {nom} : {} outil(s) (chargé au démarrage)\n", outils.len()));
             for outil in outils {
-                println!("    {}  {}", outil.exposé, outil.description);
+                sortie.push_str(&format!("    {}  {}\n", outil.exposé, outil.description));
             }
         } else {
-            println!("· {nom} : non chargé (relancez aichat-code)");
+            sortie.push_str(&format!("· {nom} : non chargé (relancez aichat-code)\n"));
         }
     }
-    Ok(())
+    Ok(sortie.trim_end().to_string())
 }
 
 #[cfg(test)]

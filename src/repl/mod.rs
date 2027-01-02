@@ -213,7 +213,7 @@ pub async fn run_repl_command(
         Some((cmd, args)) => match cmd {
             ".help" => dump_repl_help(config),
             ".tools" => println!("{}", tools_help(config)),
-            ".mcp" => crate::mcp::commande(args)?,
+            ".mcp" => println!("{}", crate::mcp::texte_commande(args)?),
             ".info" => match args {
                 Some("session") => {
                     let info = config.read().session_info()?;

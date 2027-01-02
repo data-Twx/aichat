@@ -782,6 +782,13 @@ pub async fn run_tui(
                             }
                             ".tools" => Some(super::tools_help(config)),
                             ".models" => Some(super::models_text(config)),
+                            _ if trimmed == ".mcp" || trimmed.starts_with(".mcp ") => {
+                                let args = trimmed.strip_prefix(".mcp").map(str::trim).filter(|v| !v.is_empty());
+                                Some(match crate::mcp::texte_commande(args) {
+                                    Ok(texte) => texte,
+                                    Err(err) => format!("Erreur : {err:#}"),
+                                })
+                            }
                             ".perm" => Some(config.read().perm_info()),
                             ".info" => config.read().sysinfo().ok(),
                             ".info session" => config.read().session_info().ok(),
