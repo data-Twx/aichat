@@ -671,6 +671,40 @@ async fn switch_by_digit(config: &GlobalConfig, digit: char, history: &mut Vec<S
     }
 }
 
+/// Agents parcourus par la touche Tab (saisie vide). `code` s’affiche « build ».
+const CYCLE_AGENTS: [&str; 3] = ["code", "plan", "analyst"];
+
+fn nom_affiche_agent(nom: &str) -> &str {
+    match nom {
+        "code" => "build",
+        autre => autre,
+    }
+}
+
+/// Agent qui suit `actuel` dans le cycle ; le premier si aucun agent n’est actif.
+fn agent_suivant(actuel: Option<&str>) -> &'static str {
+    match actuel.and_then(|nom| CYCLE_AGENTS.iter().position(|candidat| *candidat == nom)) {
+        Some(position) => CYCLE_AGENTS[(position + 1) % CYCLE_AGENTS.len()],
+        None => CYCLE_AGENTS[0],
+    }
+}
+
+/// Passe à l’agent suivant du cycle : quitte l’agent actif, puis lance le suivant.
+async fn cycle_agent(config: &GlobalConfig, history: &mut Vec<String>, abort_signal: &AbortSignal) {
+    let actuel = config.read().agent.as_ref().map(|agent| agent.name().to_string());
+    let suivant = agent_suivant(actuel.as_deref());
+    if actuel.is_some() {
+        if let Err(err) = config.write().exit_agent() {
+            history.push(format!("Erreur : {err:#}"));
+            return;
+        }
+    }
+    match Config::use_agent(config, suivant, None, abort_signal.clone()).await {
+        Ok(()) => history.push(format!("Agent actif : {}", nom_affiche_agent(suivant))),
+        Err(err) => history.push(format!("Erreur : {err:#}")),
+    }
+}
+
 pub async fn run_tui(
     config: &GlobalConfig,
     abort_signal: AbortSignal,
@@ -804,6 +838,11 @@ pub async fn run_tui(
                         Ok(None) => {}
                         Err(err) => history.push(format!("Erreur : {err}")),
                     }
+                }
+                KeyCode::Tab if input.is_empty() => {
+                    tui.pause()?;
+                    cycle_agent(config, &mut history, &abort_signal).await;
+                    tui.resume()?;
                 }
                 KeyCode::Tab if input.starts_with('.') => {
                     if let Some(suggestion) = completer.complete(&input, input.len()).first() {
@@ -1120,5 +1159,20 @@ mod tests {
         assert_eq!(history_color("aichat> Bonjour"), Color::Green);
         assert_eq!(history_color("Erreur : test"), Color::Red);
         assert_eq!(history_color("texte ordinaire"), Color::Reset);
+    }
+}
+
+#[cfg(test)]
+mod tests_cycle_agent {
+    use super::*;
+
+    #[test]
+    fn tab_parcourt_build_plan_analyst_puis_revient_au_debut() {
+        assert_eq!(agent_suivant(None), "code");
+        assert_eq!(agent_suivant(Some("code")), "plan");
+        assert_eq!(agent_suivant(Some("plan")), "analyst");
+        assert_eq!(agent_suivant(Some("analyst")), "code");
+        assert_eq!(agent_suivant(Some("autre")), "code");
+        assert_eq!(nom_affiche_agent("code"), "build");
     }
 }
