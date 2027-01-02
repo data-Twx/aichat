@@ -924,6 +924,7 @@ pub async fn run_tui(
                                 })
                             }
                             ".perm" => Some(config.read().perm_info()),
+                            ".undo" => Some(crate::snapshot::annuler_confirme()),
                             ".info" => config.read().sysinfo().ok(),
                             ".info session" => config.read().session_info().ok(),
                             ".info rag" => config.read().rag_info().ok(),

@@ -7,6 +7,7 @@ mod rag;
 mod render;
 mod repl;
 mod serve;
+mod snapshot;
 #[macro_use]
 mod utils;
 

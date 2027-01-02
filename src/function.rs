@@ -232,6 +232,7 @@ impl ToolCall {
 
     pub fn eval(&self, config: &GlobalConfig) -> Result<Value> {
         if crate::mcp::est_outil(&self.name) {
+            mcp_autorise(config.read().perm_level(), &self.name)?;
             let resume = crate::mcp::resume_appel(&self.name, &self.arguments);
             if !confirmer(&format!(
                 "L’agent demande d’utiliser un outil MCP :\n  {resume}\nAutoriser ?"
@@ -492,6 +493,7 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
             let path = arg_str(args, "path", name)?;
             let content = arg_str(args, "content", name)?;
             config.read().perm_guard_write(Path::new(path))?;
+            crate::snapshot::avant_ecriture(Path::new(path));
             if let Some(parent) = Path::new(path).parent() {
                 if !parent.as_os_str().is_empty() {
                     fs::create_dir_all(parent)?;
@@ -516,6 +518,7 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("Argument manquant : 'new' pour fs_edit"))?;
             config.read().perm_guard_write(Path::new(path))?;
+            crate::snapshot::avant_ecriture(Path::new(path));
             let content = fs::read_to_string(path)
                 .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
             let count = content.matches(old).count();
@@ -574,7 +577,7 @@ fn confirmer_commande(commande: &str) -> bool {
 }
 
 /// Demande une confirmation explicite à l’utilisateur ; refus par défaut hors terminal.
-fn confirmer(message: &str) -> bool {
+pub(crate) fn confirmer(message: &str) -> bool {
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() {
         return false;
@@ -714,6 +717,14 @@ fn collect_tool_paths(value: &Value, out: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// Les outils MCP peuvent agir hors du dépôt : ils ne sont autorisés qu’au niveau `rwx-`.
+fn mcp_autorise(niveau: &str, nom: &str) -> Result<()> {
+    if niveau == "rwx-" {
+        return Ok(());
+    }
+    bail!("Outil MCP refusé : niveau .perm {niveau} (rwx- requis) pour {nom}")
 }
 
 fn check_tool_perm(config: &GlobalConfig, tool_name: &str, args: &Value) -> Result<()> {
@@ -895,5 +906,17 @@ mod tests {
         let cfg = test_config("rwx-");
         let args = json!({"path": "/etc/ecriture-interdite.rs", "content": "x"});
         assert!(check_tool_perm(&cfg, "fs_write", &args).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod tests_mcp_perm {
+    use super::*;
+
+    #[test]
+    fn outil_mcp_refuse_hors_rwx() {
+        assert!(mcp_autorise("rwx-", "outil").is_ok());
+        assert!(mcp_autorise("rw-", "outil").is_err());
+        assert!(mcp_autorise("r--", "outil").is_err());
     }
 }
