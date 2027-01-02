@@ -25,7 +25,7 @@ const CODEFILE_PROMPT: &str = "Tu es un générateur de fichiers de code. À par
 d’abord une ligne « FILE: <chemin relatif du fichier> », puis un seul bloc de code Markdown contenant tout le contenu du fichier. \
 Répète ce motif pour chaque fichier. Aucun texte avant ni après, aucun commentaire d’explication hors du code.";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 38]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 39]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
         ReplCommand::new(".models", "Lister les modèles disponibles (● = actif)", AssertState::pass()),
@@ -171,6 +171,7 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 38]> = LazyLock::new(|| {
             "Changer le dossier de travail : .cd <chemin>",
             AssertState::pass(),
         ),
+        ReplCommand::new(".todo", "Afficher la liste de tâches de l’agent", AssertState::pass()),
         ReplCommand::new(
             ".undo",
             "Annuler la dernière écriture de fichier de l’agent (dépôt Git)",
@@ -252,6 +253,7 @@ pub async fn run_repl_command(
                 }
             },
             ".undo" => println!("{}", crate::snapshot::annuler_confirme()),
+            ".todo" => println!("{}", crate::todo::texte()),
             ".perm" => match args {
                 None => println!("{}", config.read().perm_info()),
                 Some(value) => {

@@ -370,7 +370,7 @@ pub fn run_llm_function(
 }
 
 pub fn is_builtin_tool(name: &str) -> bool {
-    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list" | "cmd_run")
+    matches!(name, "fs_read" | "fs_write" | "fs_edit" | "fs_list" | "cmd_run" | "todo")
 }
 
 fn schema(properties: Vec<(&str, &str, &str)>, required: &[&str]) -> JsonSchema {
@@ -456,6 +456,15 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
                     ("recursif", "boolean", "Lister aussi les sous-dossiers (défaut : false)"),
                 ],
                 &[],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
+            name: "todo".to_string(),
+            description: "Mettre à jour la liste de tâches de la demande en cours (remplace la liste précédente). Une tâche par ligne : « - [ ] à faire », « - [~] en cours », « - [x] fait ».".to_string(),
+            parameters: schema(
+                vec![("liste", "string", "Liste des tâches, une par ligne, au format ci-dessus")],
+                &["liste"],
             ),
             agent: false,
         },
@@ -548,6 +557,14 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
                 }));
             }
             Ok(json!({"path": path, "entries": entries}))
+        }
+        "todo" => {
+            let liste = arg_str(args, "liste", name)?;
+            let taches = crate::todo::analyser(liste)?;
+            let total = taches.len();
+            crate::todo::definir(taches);
+            let (fait, _) = crate::todo::avancement();
+            Ok(json!({"taches": total, "terminees": fait}))
         }
         "cmd_run" => {
             let commande = arg_str(args, "commande", name)?;

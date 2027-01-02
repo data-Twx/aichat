@@ -681,6 +681,23 @@ fn nom_affiche_agent(nom: &str) -> &str {
     }
 }
 
+/// Copie la dernière réponse dans le presse-papiers (commande `.copy` du TUI).
+fn copier_derniere_reponse(config: &GlobalConfig) -> String {
+    let reponse = config
+        .read()
+        .last_message
+        .as_ref()
+        .map(|v| v.output.clone())
+        .filter(|texte| !texte.is_empty());
+    match reponse {
+        None => "Aucune réponse à copier.".to_string(),
+        Some(texte) => match crate::utils::set_text(&texte) {
+            Ok(()) => "✓ Dernière réponse copiée dans le presse-papiers.".to_string(),
+            Err(err) => format!("Erreur : {err:#}"),
+        },
+    }
+}
+
 /// Agent qui suit `actuel` dans le cycle ; le premier si aucun agent n’est actif.
 fn agent_suivant(actuel: Option<&str>) -> &'static str {
     match actuel.and_then(|nom| CYCLE_AGENTS.iter().position(|candidat| *candidat == nom)) {
@@ -712,6 +729,7 @@ pub async fn run_tui(
 ) -> Result<()> {
     let mut tui = Tui::enter()?;
     let mut history: Vec<String> = intro;
+    let mut souris_active = true;
     history.extend(seed_history(config));
     let mut input = String::new();
     let mut scroll: usize = 0;
@@ -852,6 +870,18 @@ pub async fn run_tui(
                         );
                     }
                 }
+                KeyCode::F(2) => {
+                    souris_active = !souris_active;
+                    if souris_active {
+                        execute!(stdout(), EnableMouseCapture)?;
+                        history.push("Molette de souris active (F2 pour sélectionner du texte).".into());
+                    } else {
+                        execute!(stdout(), DisableMouseCapture)?;
+                        history.push(
+                            "Sélection de texte active : sélectionnez à la souris puis copiez avec le raccourci du terminal. F2 pour revenir à la molette.".into(),
+                        );
+                    }
+                }
                 KeyCode::PageUp => {
                     scroll = scroll.saturating_add(page_defilement());
                 }
@@ -964,6 +994,8 @@ pub async fn run_tui(
                             }
                             ".perm" => Some(config.read().perm_info()),
                             ".undo" => Some(crate::snapshot::annuler_confirme()),
+                            ".todo" => Some(crate::todo::texte()),
+                            ".copy" => Some(copier_derniere_reponse(config)),
                             ".info" => config.read().sysinfo().ok(),
                             ".info session" => config.read().session_info().ok(),
                             ".info rag" => config.read().rag_info().ok(),

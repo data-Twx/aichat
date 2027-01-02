@@ -8,6 +8,7 @@ mod render;
 mod repl;
 mod serve;
 mod snapshot;
+mod todo;
 #[macro_use]
 mod utils;
 
