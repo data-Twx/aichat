@@ -774,6 +774,10 @@ pub async fn run_tui(
                                     Ok(()) => history.push(format!("✓ {nombre} caractères copiés.")),
                                     Err(err) => history.push(format!("Erreur : copie impossible ({err:#})")),
                                 }
+                                // Le message ajouté ne doit pas faire glisser la vue quand on a défilé.
+                                if scroll > 0 {
+                                    scroll = scroll.saturating_add(1);
+                                }
                             }
                         }
                         _ => {}
