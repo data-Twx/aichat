@@ -840,7 +840,7 @@ fn ligne_outil_avec_contexte(result: &crate::function::ToolResult, tour: usize, 
 fn ligne_outil(result: &crate::function::ToolResult) -> String {
     let nom = result.call.name.as_str();
     let arguments = arguments_outil(&result.call.arguments);
-    let cible = ["path", "commande", "motif"]
+    let cible = ["path", "commande", "motif", "symbole"]
         .iter()
         .find_map(|cle| arguments.get(*cle).and_then(|v| v.as_str()))
         .unwrap_or_default();
@@ -897,6 +897,19 @@ fn ligne_outil(result: &crate::function::ToolResult) -> String {
                 .map(|a| a.len())
                 .unwrap_or_default();
             format!("{entete} → {n} symbole(s)")
+        }
+        "code_usages" => {
+            let defs = sortie
+                .get("definitions")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or_default();
+            let usages = sortie
+                .get("usages")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+                .unwrap_or_default();
+            format!("{entete} → {defs} déf., {usages} usage(s)")
         }
         "fs_multi_edit" => {
             let n = sortie

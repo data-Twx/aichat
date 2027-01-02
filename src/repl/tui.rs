@@ -94,7 +94,7 @@ fn outils_en_lecture(outils: &str) -> bool {
     outils.split(',').map(str::trim).all(|outil| {
         matches!(
             outil,
-            "" | "fs_read" | "fs_list" | "fs_grep" | "fs_glob" | "code_symboles" | "git_lire" | "todo"
+            "" | "fs_read" | "fs_list" | "fs_grep" | "fs_glob" | "code_symboles" | "code_usages" | "git_lire" | "todo"
         )
     })
 }

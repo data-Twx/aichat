@@ -27,6 +27,101 @@ fn consignes_projet() -> Option<String> {
     ))
 }
 
+/// Carte d’identité condensée du projet courant (dossier, branche Git, manifeste, arborescence),
+/// injectée dans la consigne système pour que l’agent connaisse le dépôt dès le tour 1.
+fn carte_projet() -> Option<String> {
+    let dossier = std::env::current_dir().ok()?;
+    carte_projet_pour(&dossier)
+}
+
+fn carte_projet_pour(dossier: &Path) -> Option<String> {
+    if !dossier.is_dir() {
+        return None;
+    }
+    let nom = dossier
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dossier.display().to_string());
+    let mut lignes = vec!["# Carte du projet courant".to_string()];
+    lignes.push(format!("Dossier : {} (nom « {nom} »)", dossier.display()));
+
+    if let Some(branche) = branche_git_pour(dossier) {
+        lignes.push(format!("Dépôt Git : branche {branche}"));
+    }
+
+    if let Some((langage, manifeste, nom_projet)) = detecter_manifeste(dossier) {
+        let nom_projet = nom_projet.unwrap_or_else(|| nom.clone());
+        lignes.push(format!("Manifeste : {langage} ({manifeste}) — projet « {nom_projet} »"));
+    } else {
+        lignes.push("Manifeste : aucun (Cargo.toml, pyproject.toml, package.json, go.mod absents)".to_string());
+    }
+
+    let fichiers = crate::function::lister_fichiers_projet(dossier, 41);
+    let tronque = fichiers.len() > 40;
+    lignes.push("Principaux fichiers (dossiers générés et cachés exclus) :".to_string());
+    for fichier in fichiers.iter().take(40) {
+        lignes.push(format!("  {fichier}"));
+    }
+    if tronque {
+        lignes.push("  … (liste tronquée ; utilisez fs_list ou fs_glob pour la suite)".to_string());
+    }
+    let texte = lignes.join("\n");
+    Some(format!(
+        "\n\n{texte}\n\nCette carte est un point de départ : vérifiez les fichiers utiles avec les outils avant d’affirmer leur contenu."
+    ))
+}
+
+fn branche_git_pour(dossier: &Path) -> Option<String> {
+    let tete = dossier
+        .ancestors()
+        .find_map(|d| std::fs::read_to_string(d.join(".git/HEAD")).ok())?;
+    let tete = tete.trim();
+    if let Some(branche) = tete.strip_prefix("ref: refs/heads/") {
+        return Some(branche.to_string());
+    }
+    if tete.is_empty() {
+        return None;
+    }
+    Some(format!("HEAD détachée ({})", tete.chars().take(12).collect::<String>()))
+}
+
+/// Détecte le manifeste du projet et renvoie (langage, nom du fichier, nom du projet).
+fn detecter_manifeste(dossier: &Path) -> Option<(&'static str, &'static str, Option<String>)> {
+    if let Ok(texte) = std::fs::read_to_string(dossier.join("Cargo.toml")) {
+        return Some(("Rust", "Cargo.toml", extraire_nom_toml(&texte)));
+    }
+    if let Ok(texte) = std::fs::read_to_string(dossier.join("pyproject.toml")) {
+        return Some(("Python", "pyproject.toml", extraire_nom_toml(&texte)));
+    }
+    if let Ok(texte) = std::fs::read_to_string(dossier.join("package.json")) {
+        let nom = serde_json::from_str::<serde_json::Value>(&texte)
+            .ok()
+            .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(str::to_string));
+        return Some(("JavaScript/TypeScript", "package.json", nom));
+    }
+    if let Ok(texte) = std::fs::read_to_string(dossier.join("go.mod")) {
+        let nom = texte
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("module "))
+            .map(|s| s.trim().to_string());
+        return Some(("Go", "go.mod", nom));
+    }
+    None
+}
+
+fn extraire_nom_toml(texte: &str) -> Option<String> {
+    texte.lines().find_map(|ligne| {
+        let ligne = ligne.trim();
+        let reste = ligne.strip_prefix("name")?.trim_start().strip_prefix('=')?.trim();
+        let valeur = reste.trim_matches('"').trim_matches('\'').trim();
+        if valeur.is_empty() {
+            None
+        } else {
+            Some(valeur.to_string())
+        }
+    })
+}
+
 pub type AgentVariables = IndexMap<String, String>;
 
 #[derive(Debug, Clone)]
@@ -353,9 +448,10 @@ impl RoleLike for Agent {
             .and_then(|dossier| crate::citations::consigne_relais(&self.name, &dossier))
             .unwrap_or_default();
         let prompt = format!(
-            "{}{}{}",
+            "{}{}{}{}",
             self.interpolated_instructions(),
             consignes_projet().unwrap_or_default(),
+            carte_projet().unwrap_or_default(),
             relais
         );
         let mut role = Role::new("", &prompt);
@@ -697,7 +793,7 @@ impl Agent {
 
 #[cfg(test)]
 mod builtin_agent_tests {
-    use super::is_builtin_agent;
+    use super::{carte_projet_pour, is_builtin_agent};
 
     #[test]
     fn builtin_agents_are_protected() {
@@ -705,5 +801,23 @@ mod builtin_agent_tests {
         assert!(is_builtin_agent("analyst"));
         assert!(is_builtin_agent("plan"));
         assert!(!is_builtin_agent("mon-agent"));
+    }
+
+    #[test]
+    fn carte_projet_detecte_branche_manifeste_et_fichiers() {
+        let dir = std::env::temp_dir().join(format!("aichat-carte-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/ma-branche\n").unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"mon-projet\"\n").unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+        let carte = carte_projet_pour(&dir).expect("carte attendue");
+        assert!(carte.contains("branche ma-branche"), "{carte}");
+        assert!(carte.contains("Cargo.toml"), "{carte}");
+        assert!(carte.contains("mon-projet"), "{carte}");
+        assert!(carte.contains("src/main.rs"), "{carte}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

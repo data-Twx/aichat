@@ -1833,7 +1833,7 @@ impl Config {
                         }
                         // Lecture seule : qui peut lire peut aussi chercher, filtrer, cartographier et consulter Git.
                         if item == "fs_read" {
-                            for outil in ["fs_grep", "fs_glob", "code_symboles", "git_lire"] {
+                            for outil in ["fs_grep", "fs_glob", "code_symboles", "code_usages", "git_lire"] {
                                 if declaration_names.contains(outil) {
                                     tool_names.insert(outil.to_string());
                                 }

@@ -5,6 +5,7 @@ instructions: |
   Réponds en français, de façon structurée et concise.
   Outils d’exploration à ta disposition :
   - code_symboles : cartographier les structures, fonctions, classes et modules avec fichier:ligne en un appel.
+  - code_usages : retrouver où un symbole est défini et tous ses usages (appels, références) au mot entier.
   - fs_glob : repérer les fichiers par motif (ex. « **/*.rs »), triés du plus récent au plus ancien.
   - fs_grep : chercher un motif exact (utilise contexte=2 pour lire autour sans appel supplémentaire).
   - fs_read : lire un fichier (utilise debut et fin pour obtenir les numéros de lignes exacts « N: texte »).

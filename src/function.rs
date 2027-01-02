@@ -444,6 +444,7 @@ pub fn is_builtin_tool(name: &str) -> bool {
             | "fs_grep"
             | "fs_glob"
             | "code_symboles"
+            | "code_usages"
             | "git_lire"
             | "cmd_run"
             | "todo"
@@ -629,6 +630,18 @@ pub fn builtin_declarations() -> Vec<FunctionDeclaration> {
             agent: false,
         },
         FunctionDeclaration {
+            name: "code_usages".to_string(),
+            description: "Repérer où un symbole (fonction, structure, classe…) est défini et où il est utilisé dans le code, au mot entier : sépare les définitions des usages et ignore les lignes de commentaire.".to_string(),
+            parameters: schema(
+                vec![
+                    ("symbole", "string", "Nom exact du symbole, par exemple « executer_commande » ou « Verdict »"),
+                    ("path", "string", "Fichier ou dossier à parcourir (défaut : dossier courant)"),
+                ],
+                &["symbole"],
+            ),
+            agent: false,
+        },
+        FunctionDeclaration {
             name: "git_lire".to_string(),
             description: "Lire l’historique Git en lecture seule : log, diff, show, blame ou status. Aucune écriture.".to_string(),
             parameters: schema(
@@ -740,23 +753,15 @@ fn eval_builtin_tool(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| anyhow!("Argument manquant : 'new' pour fs_edit"))?;
             config.read().perm_guard_write(Path::new(path))?;
-            crate::snapshot::avant_ecriture(Path::new(path));
             let content = fs::read_to_string(path)
                 .with_context(|| format!("Impossible de lire le fichier '{path}'"))?;
-            let count = content.matches(old).count();
-            if count == 0 {
-                bail!("Texte à remplacer introuvable dans '{path}'");
-            }
             let toutes = args.get("toutes").and_then(|v| v.as_bool()).unwrap_or(false);
-            if count > 1 && !toutes {
-                bail!(
-                    "Le texte apparaît {count} fois dans '{path}' : ajoutez des lignes autour pour le rendre unique, ou passez toutes=true pour remplacer chaque occurrence."
-                );
-            }
-            let updated = content.replace(old, new);
+            let (updated, count, methode) =
+                remplacer_intelligent(&content, old, new, toutes, path, "")?;
+            crate::snapshot::avant_ecriture(Path::new(path));
             fs::write(path, &updated)
                 .with_context(|| format!("Impossible d’écrire le fichier '{path}'"))?;
-            let mut sortie = json!({"path": path, "replacements": count});
+            let mut sortie = json!({"path": path, "replacements": count, "methode": methode});
             if let Some(verification) = crate::check::lancer() {
                 sortie["verification"] = json!(verification);
             }
@@ -793,16 +798,12 @@ fn eval_builtin_tool(
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("Modification #{numero} : champ 'new' manquant"))?;
                 let toutes = item.get("toutes").and_then(|v| v.as_bool()).unwrap_or(false);
-                let count = courant.matches(old).count();
-                if count == 0 {
-                    bail!("Modification #{numero} annulée (aucune écriture effectuée) : texte introuvable dans '{path}'");
-                }
-                if count > 1 && !toutes {
-                    bail!(
-                        "Modification #{numero} annulée (aucune écriture effectuée) : le texte apparaît {count} fois dans '{path}' (ajoutez du contexte ou passez toutes=true)."
-                    );
-                }
-                courant = courant.replace(old, new);
+                let prefixe_err = format!(
+                    "Modification #{numero} annulée (aucune écriture effectuée) : "
+                );
+                let (nouveau, count, _) =
+                    remplacer_intelligent(&courant, old, new, toutes, path, &prefixe_err)?;
+                courant = nouveau;
                 total_remplacements += count;
             }
             crate::snapshot::avant_ecriture(Path::new(path));
@@ -986,6 +987,66 @@ fn eval_builtin_tool(
                 "path": racine,
                 "symboles": symboles,
                 "fichiers_parcourus": parcourus,
+                "tronque": tronque,
+            }))
+        }
+        "code_usages" => {
+            let symbole = arg_str(args, "symbole", name)?.trim();
+            if symbole.is_empty() {
+                bail!("symbole vide pour code_usages");
+            }
+            if !symbole.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                bail!("symbole invalide pour code_usages : « {symbole} » (identifiant simple attendu)");
+            }
+            let racine = args.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+            config.read().perm_guard_read(Path::new(racine))?;
+            let mut definitions: Vec<String> = vec![];
+            let mut usages: Vec<String> = vec![];
+            let mut tronque = false;
+            parcourir_fichiers(Path::new(racine), 0, &mut |fichier| {
+                let Some(ext) = fichier.extension().and_then(|e| e.to_str()) else {
+                    return true;
+                };
+                if !est_extension_source(ext) {
+                    return true;
+                }
+                if fs::metadata(fichier).map(|m| m.len()).unwrap_or(0) > GREP_TAILLE_MAX {
+                    return true;
+                }
+                let Ok(texte) = fs::read_to_string(fichier) else {
+                    return true;
+                };
+                if texte.contains('\0') {
+                    return true;
+                }
+                for (numero, ligne) in texte.lines().enumerate() {
+                    if ligne_est_commentaire(ext, ligne) {
+                        continue;
+                    }
+                    if !est_occurrence_mot_entier(ligne, symbole) {
+                        continue;
+                    }
+                    let extrait: String = ligne.trim().chars().take(LIGNE_RESULTAT_MAX).collect();
+                    let entree = format!("{}:{}: {extrait}", fichier.display(), numero + 1);
+                    if est_declaration_symbole(ext, ligne, symbole) {
+                        if definitions.len() >= USAGES_MAX_DEFINITIONS {
+                            tronque = true;
+                        } else {
+                            definitions.push(entree);
+                        }
+                    } else if usages.len() >= USAGES_MAX_APPELS {
+                        tronque = true;
+                    } else {
+                        usages.push(entree);
+                    }
+                }
+                true
+            });
+            Ok(json!({
+                "symbole": symbole,
+                "path": racine,
+                "definitions": definitions,
+                "usages": usages,
                 "tronque": tronque,
             }))
         }
@@ -1385,6 +1446,129 @@ const GLOB_RESULTATS_MAX: usize = 200;
 const SYMBOLES_MAX: usize = 200;
 const GREP_PROFONDEUR_MAX: usize = 8;
 const LIGNE_RESULTAT_MAX: usize = 200;
+const USAGES_MAX_DEFINITIONS: usize = 60;
+const USAGES_MAX_APPELS: usize = 120;
+
+fn est_extension_source(ext: &str) -> bool {
+    matches!(
+        ext,
+        "rs" | "py" | "ts" | "tsx" | "js" | "jsx" | "go" | "c" | "h" | "cpp" | "hpp" | "java" | "cs" | "rb" | "php"
+    )
+}
+
+/// Ligne de commentaire pur (à ignorer par code_usages). En Rust, `#` introduit un attribut, pas un commentaire.
+pub(crate) fn ligne_est_commentaire(ext: &str, ligne: &str) -> bool {
+    let t = ligne.trim_start();
+    if t.is_empty() || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') {
+        return true;
+    }
+    if t.starts_with('#') && !matches!(ext, "rs" | "c" | "h" | "cpp" | "hpp" | "cs") {
+        return true;
+    }
+    if matches!(ext, "py" | "rb") && t.starts_with('#') {
+        return true;
+    }
+    false
+}
+
+/// Vrai si `symbole` apparaît dans `ligne` comme mot entier (borné par des caractères
+/// non alphanumériques et non `_`, donc « run » ne correspond pas à « cmd_run »).
+pub(crate) fn est_occurrence_mot_entier(ligne: &str, symbole: &str) -> bool {
+    if symbole.is_empty() {
+        return false;
+    }
+    let mut debut = 0usize;
+    while debut <= ligne.len() {
+        let Some(pos) = ligne[debut..].find(symbole) else {
+            return false;
+        };
+        let idx = debut + pos;
+        let avant_ok = ligne[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        let apres = &ligne[idx + symbole.len()..];
+        let apres_ok = apres
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+        if avant_ok && apres_ok {
+            return true;
+        }
+        debut = idx + symbole.len();
+        while debut < ligne.len() && !ligne.is_char_boundary(debut) {
+            debut += 1;
+        }
+        if debut <= idx {
+            debut = idx + 1;
+        }
+    }
+    false
+}
+
+fn jetons_identifiants(ligne: &str) -> Vec<&str> {
+    let mut jetons = vec![];
+    let mut debut: Option<usize> = None;
+    for (idx, c) in ligne.char_indices() {
+        if c.is_alphanumeric() || c == '_' {
+            if debut.is_none() {
+                debut = Some(idx);
+            }
+        } else if let Some(d) = debut.take() {
+            jetons.push(&ligne[d..idx]);
+        }
+    }
+    if let Some(d) = debut {
+        jetons.push(&ligne[d..]);
+    }
+    jetons
+}
+
+/// Vrai si `ligne` semble déclarer `symbole` (fn, struct, enum, trait, type, const, static, mod,
+/// class, def, interface, func, impl…).
+pub(crate) fn est_declaration_symbole(_ext: &str, ligne: &str, symbole: &str) -> bool {
+    let jetons = jetons_identifiants(ligne);
+    let mut i = 0usize;
+    const MODIFICATEURS: [&str; 20] = [
+        "pub", "crate", "super", "in", "export", "default", "declare", "async", "unsafe", "extern",
+        "public", "private", "protected", "internal", "readonly", "abstract", "final", "sealed",
+        "override", "virtual",
+    ];
+    const DECLARATIONS: [&str; 13] = [
+        "fn", "struct", "enum", "trait", "type", "mod", "class", "def", "interface", "func",
+        "namespace", "macro_rules", "record",
+    ];
+    while i < jetons.len() {
+        let jeton = jetons[i];
+        if jeton == "impl" {
+            return jetons[i + 1..].iter().any(|t| *t == symbole);
+        }
+        if (jeton == "const" || jeton == "static") && i + 1 < jetons.len() {
+            let suivant = jetons[i + 1];
+            if DECLARATIONS.contains(&suivant) || suivant == "const" || suivant == "async" || suivant == "unsafe" || suivant == "fn" {
+                i += 1;
+                continue;
+            }
+            return suivant == symbole;
+        }
+        if DECLARATIONS.contains(&jeton) {
+            return i + 1 < jetons.len() && jetons[i + 1] == symbole;
+        }
+        if MODIFICATEURS.contains(&jeton) {
+            // Sauter aussi un éventuel ABI (« extern "C" » dont « C » devient un jeton).
+            i += 1;
+            if jeton == "extern" && i < jetons.len() && !DECLARATIONS.contains(&jetons[i]) && jetons[i] != "fn" {
+                let suivant = jetons[i];
+                if suivant != symbole && !MODIFICATEURS.contains(&suivant) {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        return false;
+    }
+    false
+}
 
 /// Vérifie si `chemin_relatif` (séparateur `/`) correspond au motif glob (`**`, `*`, `?`).
 pub(crate) fn correspond_glob(motif: &str, chemin_relatif: &str) -> bool {
@@ -1561,6 +1745,204 @@ fn lire_lignes(path: &str, contenu: &str, debut: Option<u64>, fin: Option<u64>) 
         ));
     }
     Ok(sortie)
+}
+
+fn trouver_positions(hay: &[&str], needle: &[&str]) -> Vec<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return vec![];
+    }
+    (0..=hay.len() - needle.len())
+        .filter(|&i| hay[i..i + needle.len()] == *needle)
+        .collect()
+}
+
+fn indentation_commune(lignes: &[&str]) -> usize {
+    lignes
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count())
+        .min()
+        .unwrap_or(0)
+}
+
+fn lignes_sans_indentation(lignes: &[&str]) -> Vec<String> {
+    let min = indentation_commune(lignes);
+    lignes
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                l.chars().skip(min).collect::<String>().trim_end().to_string()
+            }
+        })
+        .collect()
+}
+
+fn reconstruire_lignes(lignes: &[String], eol: &str, termine_par_nl: bool) -> String {
+    let mut texte = lignes.join(eol);
+    if termine_par_nl {
+        texte.push_str(eol);
+    }
+    texte
+}
+
+/// Extrait numéroté de ±5 lignes autour de la ligne du fichier la plus proche de `old`.
+fn extrait_le_plus_proche(contenu: &str, old: &str) -> Option<(usize, usize, String)> {
+    let lignes: Vec<&str> = contenu.lines().collect();
+    if lignes.is_empty() {
+        return None;
+    }
+    let premier = old.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let jetons = |texte: &str| -> Vec<String> {
+        texte
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|t| t.chars().count() >= 2)
+            .map(|t| t.to_lowercase())
+            .collect()
+    };
+    let cible = jetons(premier);
+    let mut meilleur = 0usize;
+    let mut meilleur_score = 0usize;
+    for (idx, ligne) in lignes.iter().enumerate() {
+        if cible.is_empty() {
+            break;
+        }
+        let mots = jetons(ligne);
+        let score = cible.iter().filter(|t| mots.iter().any(|m| m == *t)).count();
+        if score > meilleur_score {
+            meilleur_score = score;
+            meilleur = idx;
+        }
+    }
+    let debut = meilleur.saturating_sub(5);
+    let fin = (meilleur + 6).min(lignes.len());
+    let extrait = (debut..fin)
+        .map(|i| format!("  {}: {}", i + 1, lignes[i]))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((debut + 1, fin, extrait))
+}
+
+/// Remplacement tolérant : exact, puis fins de ligne ignorées, puis indentation relative.
+/// En cas d’échec, le message inclut l’extrait du fichier le plus proche (numéroté) pour
+/// permettre au modèle de corriger en un seul tour. Refuse toujours toute ambiguïté sans `toutes`.
+fn remplacer_intelligent(
+    contenu: &str,
+    old: &str,
+    new: &str,
+    toutes: bool,
+    path: &str,
+    prefixe_err: &str,
+) -> Result<(String, usize, &'static str)> {
+    if old.is_empty() {
+        bail!("{prefixe_err}'old' ne peut pas être vide");
+    }
+    // Passe 1 : correspondance exacte (avec normalisation CRLF transparente).
+    let mut cible_old = old.to_string();
+    let mut cible_new = new.to_string();
+    let mut count = contenu.matches(&cible_old).count();
+    let mut methode = "exacte";
+    if count == 0 && old.contains('\n') && !old.contains("\r\n") && contenu.contains("\r\n") {
+        let old_crlf = old.replace('\n', "\r\n");
+        let new_crlf = new.replace('\n', "\r\n");
+        let c = contenu.matches(&old_crlf).count();
+        if c > 0 {
+            cible_old = old_crlf;
+            cible_new = new_crlf;
+            count = c;
+            methode = "exacte-crlf";
+        }
+    }
+    if count > 0 {
+        if count > 1 && !toutes {
+            bail!(
+                "{prefixe_err}le texte apparaît {count} fois dans '{path}' : ajoutez des lignes autour pour le rendre unique, ou passez toutes=true pour remplacer chaque occurrence."
+            );
+        }
+        return Ok((contenu.replace(&cible_old, &cible_new), count, methode));
+    }
+
+    let eol = if contenu.contains("\r\n") { "\r\n" } else { "\n" };
+    let termine_par_nl = contenu.ends_with('\n');
+    let lignes_contenu: Vec<&str> = contenu.lines().collect();
+    let lignes_old: Vec<&str> = old.lines().collect();
+    let nouvelles: Vec<String> = new.lines().map(str::to_string).collect();
+
+    // Passe 2 : espaces de fin de ligne ignorées.
+    if !lignes_old.is_empty() {
+        let old_norm: Vec<&str> = lignes_old.iter().map(|l| l.trim_end()).collect();
+        let contenu_norm: Vec<&str> = lignes_contenu.iter().map(|l| l.trim_end()).collect();
+        let positions = trouver_positions(&contenu_norm, &old_norm);
+        if !positions.is_empty() {
+            if positions.len() > 1 && !toutes {
+                bail!(
+                    "{prefixe_err}le texte apparaît {} fois dans '{path}' (fins de ligne ignorées) : ajoutez des lignes autour pour le rendre unique, ou passez toutes=true pour remplacer chaque occurrence.",
+                    positions.len()
+                );
+            }
+            let mut lignes: Vec<String> = lignes_contenu.iter().map(|s| s.to_string()).collect();
+            for position in positions.iter().rev() {
+                lignes.splice(*position..*position + old_norm.len(), nouvelles.iter().cloned());
+            }
+            let updated = reconstruire_lignes(&lignes, eol, termine_par_nl);
+            return Ok((updated, positions.len(), "espaces-fin"));
+        }
+    }
+
+    // Passe 3 : indentation relative tolérante (unique uniquement, ou toutes=true).
+    let eligible = lignes_old.len() >= 2 || old.trim().chars().count() >= 12;
+    if eligible && !lignes_old.is_empty() && lignes_old.len() <= lignes_contenu.len() {
+        let old_normalise = lignes_sans_indentation(&lignes_old);
+        let mut positions = vec![];
+        for debut in 0..=lignes_contenu.len() - lignes_old.len() {
+            let fenetre = &lignes_contenu[debut..debut + lignes_old.len()];
+            if lignes_sans_indentation(fenetre) == old_normalise {
+                positions.push(debut);
+            }
+        }
+        if !positions.is_empty() {
+            if positions.len() > 1 && !toutes {
+                bail!(
+                    "{prefixe_err}le texte apparaît {} fois dans '{path}' (indentation relative) : ajoutez des lignes autour pour le rendre unique, ou passez toutes=true pour remplacer chaque occurrence.",
+                    positions.len()
+                );
+            }
+            let old_base = indentation_commune(&lignes_old) as isize;
+            let mut lignes: Vec<String> = lignes_contenu.iter().map(|s| s.to_string()).collect();
+            for position in positions.iter().rev() {
+                let fenetre = &lignes_contenu[*position..*position + lignes_old.len()];
+                let reel_base = indentation_commune(fenetre) as isize;
+                let delta = reel_base - old_base;
+                let indent_ajustee: Vec<String> = nouvelles
+                    .iter()
+                    .map(|l| {
+                        if l.trim().is_empty() {
+                            String::new()
+                        } else {
+                            let actuelle = l
+                                .chars()
+                                .take_while(|c| *c == ' ' || *c == '\t')
+                                .count() as isize;
+                            let cible = (actuelle + delta).max(0) as usize;
+                            format!("{}{}", " ".repeat(cible), l.trim_start())
+                        }
+                    })
+                    .collect();
+                lignes.splice(*position..*position + lignes_old.len(), indent_ajustee);
+            }
+            let updated = reconstruire_lignes(&lignes, eol, termine_par_nl);
+            return Ok((updated, positions.len(), "indentation"));
+        }
+    }
+
+    // Introuvable : fournir l’extrait le plus proche, numéroté, pour corriger en un tour.
+    if let Some((debut, fin, extrait)) = extrait_le_plus_proche(contenu, old) {
+        bail!(
+            "{prefixe_err}texte à remplacer introuvable dans '{path}'. Extrait le plus proche (lignes {debut}-{fin}) :\n{extrait}\nAjustez 'old' d’après ces lignes (indentation et contenu exacts)."
+        );
+    }
+    bail!("{prefixe_err}texte à remplacer introuvable dans '{path}' (fichier vide).");
 }
 
 /// Liste jusqu’à `limite` chemins relatifs du dossier `racine` (sans dossiers générés ni cachés), pour l’autocomplétion `@`.
@@ -2147,6 +2529,101 @@ mod tests_outils_lecture {
         assert!(res[1].as_str().unwrap().ends_with(":3:     actif: bool,"));
         assert!(res[2].as_str().unwrap().ends_with("-4- }"));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fs_edit_tolere_espaces_indentation_et_donne_extrait_proche() {
+        let dir = dossier_test("edit-intelligent");
+        let fichier = dir.join("code.rs");
+        let config = config_rwx();
+
+        // 1. Espaces de fin de ligne ignorées.
+        fs::write(&fichier, "fn un() {\n    let x = 1;   \n}\n").unwrap();
+        let out = ToolCall::new(
+            "fs_edit".into(),
+            json!({"path": fichier, "old": "    let x = 1;\n", "new": "    let x = 2;\n"}),
+            None,
+        )
+        .eval(&config)
+        .unwrap();
+        assert_eq!(out["methode"], "espaces-fin");
+        assert_eq!(fs::read_to_string(&fichier).unwrap(), "fn un() {\n    let x = 2;\n}\n");
+
+        // 2. Indentation relative (bloc décalé de 4 espaces) réalignée sur le fichier.
+        fs::write(&fichier, "impl A {\n        fn f() {\n            x();\n        }\n}\n").unwrap();
+        let out = ToolCall::new(
+            "fs_edit".into(),
+            json!({
+                "path": fichier,
+                "old": "    fn f() {\n        x();\n    }\n",
+                "new": "    fn f() {\n        y();\n    }\n"
+            }),
+            None,
+        )
+        .eval(&config)
+        .unwrap();
+        assert_eq!(out["methode"], "indentation");
+        assert_eq!(
+            fs::read_to_string(&fichier).unwrap(),
+            "impl A {\n        fn f() {\n            y();\n        }\n}\n"
+        );
+
+        // 3. Introuvable : extrait numéroté autour de la ligne la plus proche.
+        let err = ToolCall::new(
+            "fs_edit".into(),
+            json!({"path": fichier, "old": "fn inexistante() {\n    rien();\n}", "new": "x"}),
+            None,
+        )
+        .eval(&config)
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Extrait le plus proche"), "{err}");
+        assert!(err.contains("lignes "), "{err}");
+        assert!(err.contains("fn f() {"), "{err}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn code_usages_separe_definitions_et_usages_au_mot_entier() {
+        let dir = dossier_test("usages");
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src/lib.rs"),
+            "// fn cible() en commentaire\nfn cible() {}\nfn appel() { cible(); let cible2 = 1; }\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/classe.py"), "# class Cible\nclass Cible:\n    def autre(self):\n        pass\n").unwrap();
+
+        let out = ToolCall::new("code_usages".into(), json!({"symbole": "cible", "path": dir}), None)
+            .eval(&config_rwx())
+            .unwrap();
+        let defs = out["definitions"].as_array().unwrap();
+        let usages = out["usages"].as_array().unwrap();
+        let defs_joint = serde_json::to_string(defs).unwrap();
+        let usages_joint = serde_json::to_string(usages).unwrap();
+        assert_eq!(defs.len(), 1, "{defs_joint}");
+        assert!(defs_joint.contains("src/lib.rs:2: fn cible() {}"), "{defs_joint}");
+        assert_eq!(usages.len(), 1, "{usages_joint}");
+        assert!(usages_joint.contains("src/lib.rs:3:"), "{usages_joint}");
+        assert!(!est_occurrence_mot_entier("let cible2 = 1;", "cible"));
+        assert!(!defs_joint.contains("commentaire"), "{defs_joint}");
+
+        // Borne par mot entier et définition Python.
+        let out = ToolCall::new("code_usages".into(), json!({"symbole": "Cible", "path": dir}), None)
+            .eval(&config_rwx())
+            .unwrap();
+        let defs = out["definitions"].as_array().unwrap();
+        assert_eq!(defs.len(), 1, "{defs:?}");
+        assert!(defs[0].as_str().unwrap().contains("src/classe.py:2:"), "{defs:?}");
+
+        assert!(est_occurrence_mot_entier("let run = 1;", "run"));
+        assert!(!est_occurrence_mot_entier("cmd_run();", "run"));
+        assert!(!est_occurrence_mot_entier("dry_run();", "run"));
+        assert!(est_declaration_symbole("rs", "pub async fn demarrer(&self) {", "demarrer"));
+        assert!(est_declaration_symbole("rs", "impl Moteur {", "Moteur"));
+        assert!(!est_declaration_symbole("rs", "    demarrer();", "demarrer"));
         let _ = fs::remove_dir_all(&dir);
     }
 
