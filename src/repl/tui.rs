@@ -216,7 +216,7 @@ fn draw(
     config: &GlobalConfig,
     history: &[String],
     input: &str,
-    scroll: usize,
+    scroll: &mut usize,
     menu: &[(String, String)],
     menu_sel: usize,
 ) -> Result<()> {
@@ -251,10 +251,12 @@ fn draw(
     let sidebar_width = if width >= 70 { (width / 3).min(32) } else { 0 };
     let panel_width = if width >= 110 { width * 3 / 10 } else { 0 };
     let chat_width = width - sidebar_width - panel_width;
-    let content_rows = height.saturating_sub(6);
+    // Fenêtres : bordure haute à la ligne 2, bordure basse à height-4, contenu entre les deux.
+    let (haut, bas) = (2usize, height - 4);
+    let (contenu_haut, contenu_rows) = (haut + 1, bas.saturating_sub(haut + 1));
     if sidebar_width > 0 {
         let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
-        sidebar.extend(wrap_line(&std::env::current_dir()?.display().to_string(), sidebar_width - 4).into_iter().map(|line| format!("  {line}")));
+        sidebar.extend(wrap_line(&std::env::current_dir()?.display().to_string(), sidebar_width.saturating_sub(6)).into_iter().map(|line| format!("  {line}")));
         sidebar.push(String::new());
         sidebar.push("  RAG INSTALLÉS".to_string());
         let rags = Config::list_rags();
@@ -278,37 +280,43 @@ fn draw(
                 sidebar.push(format!("{} {}. {}", marker, index + 1, name));
             }
         }
-        for row in 0..content_rows {
-            queue!(out, MoveTo((sidebar_width - 1) as u16, (row + 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print("│"), ResetColor)?;
-            if let Some(line) = sidebar.get(row) {
-                let section = line.starts_with("  DOSSIER") || line.starts_with("  RAG ") || line.starts_with("  SESSIONS");
-                let color = if section { Color::Cyan } else if line.contains('●') { Color::Green } else { Color::Reset };
-                queue!(out, MoveTo(0, (row + 3) as u16), SetForegroundColor(accent(color)), Print(truncate(line, sidebar_width - 2)), ResetColor)?;
-            }
+        cadre(out, 0, haut, sidebar_width, bas - haut + 1, "Projet", Color::DarkGrey)?;
+        for (row, line) in sidebar.iter().take(contenu_rows).enumerate() {
+            let section = line.starts_with("  DOSSIER") || line.starts_with("  RAG ") || line.starts_with("  SESSIONS");
+            let color = if section { Color::Cyan } else if line.contains('●') { Color::Green } else { Color::Reset };
+            queue!(out, MoveTo(1, (contenu_haut + row) as u16), SetForegroundColor(accent(color)), Print(truncate(line, sidebar_width.saturating_sub(3))), ResetColor)?;
         }
     }
+
+    // Chat : lignes encadrées, défilement borné à la longueur réelle.
+    let chat_x = sidebar_width;
+    let inner_w = chat_width.saturating_sub(2);
     let mut wrapped: Vec<(String, Color)> = vec![];
     for line in history {
         let color = history_color(line);
-        wrapped.extend(wrap_line(line, chat_width.saturating_sub(2)).into_iter().map(|part| (format!("  {part}"), color)));
+        wrapped.extend(wrap_line(line, inner_w.saturating_sub(2).max(1)).into_iter().map(|part| (format!(" {part}"), color)));
     }
-    if wrapped.len() > content_rows && content_rows > 0 {
-        let end = wrapped.len() - scroll.min(wrapped.len() - content_rows);
-        let start = end.saturating_sub(content_rows);
-        wrapped.drain(end..);
-        wrapped.drain(..start);
+    let max_scroll = wrapped.len().saturating_sub(contenu_rows);
+    *scroll = (*scroll).min(max_scroll);
+    let end = wrapped.len() - *scroll;
+    let start = end.saturating_sub(contenu_rows);
+    let visibles = &wrapped[start..end];
+    let titre_chat = if *scroll > 0 { format!("Conversation · {} plus bas", scroll) } else { "Conversation".to_string() };
+    cadre(out, chat_x, haut, chat_width, bas - haut + 1, &titre_chat, Color::DarkGrey)?;
+    for (row, (line, color)) in visibles.iter().enumerate() {
+        queue!(out, MoveTo((chat_x + 1) as u16, (contenu_haut + row) as u16), SetForegroundColor(accent(*color)), Print(truncate(line, inner_w)), ResetColor)?;
     }
-    for (i, (line, color)) in wrapped.iter().enumerate() {
-        queue!(out, MoveTo(sidebar_width as u16, (i + 3) as u16), SetForegroundColor(accent(*color)), Print(truncate(line, chat_width)), ResetColor)?;
+    if *scroll > 0 {
+        let indice = format!(" ↑ {} lignes au-dessus · Fin : bas ", start);
+        queue!(out, MoveTo((chat_x + 2) as u16, bas as u16), SetForegroundColor(accent(Color::Yellow)), Print(truncate(&indice, inner_w.saturating_sub(2))), ResetColor)?;
     }
+
     if panel_width > 0 {
-        let x = (width - panel_width) as u16;
-        for row in 0..content_rows {
-            queue!(out, MoveTo(x, (row + 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print("│"), ResetColor)?;
-        }
-        for (row, (line, color)) in lignes_activite(history).iter().take(content_rows).enumerate() {
-            let texte = truncate(&format!(" {line}"), panel_width.saturating_sub(2));
-            queue!(out, MoveTo(x + 1, (row + 3) as u16), SetForegroundColor(accent(*color)), Print(texte), ResetColor)?;
+        let x = width - panel_width;
+        cadre(out, x, haut, panel_width, bas - haut + 1, "Activité", Color::DarkGrey)?;
+        for (row, (line, color)) in lignes_activite(history).iter().take(contenu_rows).enumerate() {
+            let texte = truncate(&format!(" {line}"), panel_width.saturating_sub(3));
+            queue!(out, MoveTo((x + 1) as u16, (contenu_haut + row) as u16), SetForegroundColor(accent(*color)), Print(texte), ResetColor)?;
         }
     }
     let menu_rows = menu.len().min(height.saturating_sub(8));
@@ -333,6 +341,28 @@ fn draw(
     queue!(out, MoveTo(cursor_x, (height - 2) as u16), Show, EndSynchronizedUpdate)?;
     out.flush()?;
     Ok(())
+}
+
+/// Fenêtre à bordure arrondie (╭╮╰╯) avec un titre dans la bordure haute.
+fn cadre(out: &mut std::io::Stdout, x: usize, y: usize, w: usize, h: usize, titre: &str, couleur: Color) -> Result<()> {
+    if w < 4 || h < 3 {
+        return Ok(());
+    }
+    let interieur = w - 2;
+    let entete = truncate(&format!("─ {titre} "), interieur);
+    let reste = interieur.saturating_sub(unicode_width::UnicodeWidthStr::width(entete.as_str()));
+    queue!(out, MoveTo(x as u16, y as u16), SetForegroundColor(accent(couleur)), Print(format!("╭{entete}{}╮", "─".repeat(reste))))?;
+    for row in 1..h - 1 {
+        queue!(out, MoveTo(x as u16, (y + row) as u16), Print("│"), MoveTo((x + w - 1) as u16, (y + row) as u16), Print("│"))?;
+    }
+    queue!(out, MoveTo(x as u16, (y + h - 1) as u16), Print(format!("╰{}╯", "─".repeat(interieur))), ResetColor)?;
+    Ok(())
+}
+
+/// Nombre de lignes d’un défilement par page, d’après la taille du terminal.
+fn page_defilement() -> usize {
+    let (_, hauteur) = terminal::size().unwrap_or((80, 24));
+    (hauteur as usize).saturating_sub(8).max(3)
 }
 
 /// Contenu du panneau d’activité, relu depuis l’historique : tour, outils récents, fichiers modifiés.
@@ -433,7 +463,7 @@ pub async fn run_tui(
             if menu_sel >= menu.len() {
                 menu_sel = 0;
             }
-            draw(&mut out, config, &history, &input, scroll, &menu, menu_sel)?;
+            draw(&mut out, config, &history, &input, &mut scroll, &menu, menu_sel)?;
             let Event::Key(key) = event::read()? else {
                 continue;
             };
@@ -532,13 +562,19 @@ pub async fn run_tui(
                     }
                 }
                 KeyCode::PageUp => {
-                    scroll = scroll.saturating_add(5);
+                    scroll = scroll.saturating_add(page_defilement());
                 }
                 KeyCode::PageDown => {
-                    scroll = scroll.saturating_sub(5);
+                    scroll = scroll.saturating_sub(page_defilement());
+                }
+                KeyCode::Up => {
+                    scroll = scroll.saturating_add(3);
+                }
+                KeyCode::Down => {
+                    scroll = scroll.saturating_sub(3);
                 }
                 KeyCode::Home => {
-                    scroll = 10_000;
+                    scroll = usize::MAX / 2;
                 }
                 KeyCode::End => {
                     scroll = 0;
@@ -570,7 +606,7 @@ pub async fn run_tui(
                     }
                     if let Some((".codefile", Some(description))) = parse_command(&line) {
                         history.push("Génération des fichiers… Ctrl+C pour interrompre.".into());
-                        draw(&mut out, config, &history, &input, scroll, &[], 0)?;
+                        draw(&mut out, config, &history, &input, &mut scroll, &[], 0)?;
                         terminal::disable_raw_mode()?;
                         abort_signal.reset();
                         let result =
@@ -647,7 +683,7 @@ pub async fn run_tui(
                     }
                     let marque = history.len();
                     history.push("Génération… Ctrl+C pour interrompre.".into());
-                    draw(&mut out, config, &history, &input, scroll, &[], 0)?;
+                    draw(&mut out, config, &history, &input, &mut scroll, &[], 0)?;
                     // Garder l’écran alternatif : les sorties des outils ne
                     // doivent pas se retrouver dans l’historique du terminal.
                     terminal::disable_raw_mode()?;
@@ -669,7 +705,7 @@ pub async fn run_tui(
                                         appliquer_progres(&mut history, &mut live, suite);
                                     }
                                     let vue = vue_avec_direct(&history, &live);
-                                    draw(&mut out, config, &vue, &input, scroll, &[], 0)?;
+                                    draw(&mut out, config, &vue, &input, &mut scroll, &[], 0)?;
                                 }
                             }
                         }
