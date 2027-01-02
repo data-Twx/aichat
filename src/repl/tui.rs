@@ -227,7 +227,7 @@ fn draw(
     let width = width as usize;
     let height = height as usize;
     let width = width.saturating_sub(1);
-    if height < 6 || width < 10 {
+    if height < 9 || width < 10 {
         queue!(out, Clear(ClearType::All), MoveTo(0, 0), Print("> Terminal trop petit pour le TUI"))?;
         out.flush()?;
         return Ok(());
@@ -255,7 +255,7 @@ fn draw(
     let panel_width = if width >= 110 { width * 3 / 10 } else { 0 };
     let chat_width = width - sidebar_width - panel_width;
     // Fenêtres : bordure haute à la ligne 2, bordure basse à height-4, contenu entre les deux.
-    let (haut, bas) = (2usize, height - 4);
+    let (haut, bas) = (2usize, height - 5);
     let (contenu_haut, contenu_rows) = (haut + 1, bas.saturating_sub(haut + 1));
     if sidebar_width > 0 {
         let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
@@ -322,10 +322,10 @@ fn draw(
             queue!(out, MoveTo((x + 1) as u16, (contenu_haut + row) as u16), SetForegroundColor(accent(*color)), Print(texte), ResetColor)?;
         }
     }
-    let menu_rows = menu.len().min(height.saturating_sub(8));
+    let menu_rows = menu.len().min(height.saturating_sub(9));
     let debut = (menu_sel + 1).saturating_sub(menu_rows);
     for (offset, (name, description)) in menu.iter().skip(debut).take(menu_rows).enumerate() {
-        let row = height - 3 - menu_rows + offset;
+        let row = height - 5 - menu_rows + offset;
         let text = truncate(&format!("  {name:<14} {description}"), width);
         queue!(out, MoveTo(0, row as u16), Clear(ClearType::UntilNewLine))?;
         if debut + offset == menu_sel {
@@ -334,14 +334,20 @@ fn draw(
             queue!(out, SetForegroundColor(accent(Color::Cyan)), Print(text), ResetColor)?;
         }
     }
-    queue!(out, MoveTo(0, (height - 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate(&format!("── SAISIE {}", "─".repeat(width)), width)), ResetColor)?;
-    let prompt_line = if input.is_empty() { "  › ".to_string() } else { format!("  › {input}") };
-    let visible = wrap_line(&prompt_line, width).pop().unwrap_or_default();
-    queue!(out, MoveTo(0, (height - 2) as u16), SetForegroundColor(accent(Color::Green)), Print(&visible), ResetColor)?;
-    let cursor_x = unicode_width::UnicodeWidthStr::width(visible.as_str()).min(width) as u16;
+    // Saisie encadrée comme les autres fenêtres : 3 lignes, la fin du texte reste visible.
+    cadre(out, 0, height - 4, width, 3, "Saisie", Color::Green)?;
+    let inner = width.saturating_sub(4).max(1);
+    let (texte, couleur) = if input.is_empty() {
+        ("› Tapez ou dictez (Hex) · Entrée envoie".to_string(), Color::DarkGrey)
+    } else {
+        (format!("› {input}"), Color::Green)
+    };
+    let visible = wrap_line(&texte, inner).pop().unwrap_or_default();
+    queue!(out, MoveTo(2, (height - 3) as u16), SetForegroundColor(accent(couleur)), Print(&visible), ResetColor)?;
+    let cursor_x = (2 + unicode_width::UnicodeWidthStr::width(visible.as_str())).min(width - 2) as u16;
     queue!(out, MoveTo(0, (height - 1) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width)), ResetColor)?;
     // Laisser le curseur dans la saisie après le dessin du pied de page.
-    queue!(out, MoveTo(cursor_x, (height - 2) as u16), Show, EndSynchronizedUpdate)?;
+    queue!(out, MoveTo(cursor_x, (height - 3) as u16), Show, EndSynchronizedUpdate)?;
     out.flush()?;
     Ok(())
 }
