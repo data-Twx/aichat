@@ -340,10 +340,15 @@ impl Agent {
 
 impl RoleLike for Agent {
     fn to_role(&self) -> Role {
+        let relais = std::env::current_dir()
+            .ok()
+            .and_then(|dossier| crate::citations::consigne_relais(&self.name, &dossier))
+            .unwrap_or_default();
         let prompt = format!(
-            "{}{}",
+            "{}{}{}",
             self.interpolated_instructions(),
-            consignes_projet().unwrap_or_default()
+            consignes_projet().unwrap_or_default(),
+            relais
         );
         let mut role = Role::new("", &prompt);
         role.sync(self);

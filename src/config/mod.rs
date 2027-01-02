@@ -2366,6 +2366,11 @@ impl Config {
             return Ok(());
         }
         self.last_message = Some(LastMessage::new(input.clone(), output.to_string()));
+        if self.agent.as_ref().is_some_and(|a| a.name() == "analyst") {
+            if let Ok(dossier) = std::env::current_dir() {
+                crate::citations::memoriser(output, &dossier);
+            }
+        }
         if !self.dry_run {
             self.save_message(input, output)?;
         }

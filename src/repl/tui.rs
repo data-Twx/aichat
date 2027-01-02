@@ -939,12 +939,17 @@ fn agent_suivant(actuel: Option<&str>) -> &'static str {
 async fn cycle_agent(config: &GlobalConfig, history: &mut Vec<String>, abort_signal: &AbortSignal) {
     let actuel = config.read().agent.as_ref().map(|agent| agent.name().to_string());
     let suivant = agent_suivant(actuel.as_deref());
+    let relais = matches!(suivant, "code" | "plan")
+        && std::env::current_dir()
+            .ok()
+            .is_some_and(|dossier| crate::citations::a_rapport_pour(&dossier));
+    let note_relais = if relais { " · rapport d’analyse transmis" } else { "" };
     let conversation = config.read().session.is_some();
     if actuel.is_some() && conversation {
         match crate::config::Agent::init(config, suivant, abort_signal.clone()).await {
             Ok(agent) => match config.write().changer_agent_en_gardant_session(agent) {
                 Ok(()) => history.push(format!(
-                    "Agent actif : {} · conversation conservée",
+                    "Agent actif : {} · conversation conservée{note_relais}",
                     nom_affiche_agent(suivant)
                 )),
                 Err(err) => history.push(format!("Erreur : {err:#}")),
@@ -960,7 +965,7 @@ async fn cycle_agent(config: &GlobalConfig, history: &mut Vec<String>, abort_sig
         }
     }
     match Config::use_agent(config, suivant, None, abort_signal.clone()).await {
-        Ok(()) => history.push(format!("Agent actif : {}", nom_affiche_agent(suivant))),
+        Ok(()) => history.push(format!("Agent actif : {}{note_relais}", nom_affiche_agent(suivant))),
         Err(err) => history.push(format!("Erreur : {err:#}")),
     }
 }

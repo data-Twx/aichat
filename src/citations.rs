@@ -4,8 +4,21 @@
 //! exister et la ligne doit tomber dans ses bornes. Les échecs sont affichés dans le TUI.
 
 use fancy_regex::Regex;
-use std::path::{Component, Path};
-use std::sync::LazyLock;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+
+/// Taille maximale de la synthèse d’analyse transmise à l’agent suivant.
+const SYNTHESE_MAX_CARACTERES: usize = 4_000;
+
+#[derive(Clone, Debug)]
+struct RapportAnalyste {
+    dossier: PathBuf,
+    synthese: String,
+    verifiees: Vec<String>,
+    invalides: Vec<String>,
+}
+
+static DERNIER_RAPPORT: Mutex<Option<RapportAnalyste>> = Mutex::new(None);
 
 static CITATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([A-Za-z0-9_][A-Za-z0-9_./\-]*\.[A-Za-z0-9]{1,8}):(\d+)").unwrap());
@@ -83,6 +96,81 @@ pub fn rapport(texte: &str, dossier: &Path) -> Vec<String> {
     lignes
 }
 
+/// Mémorise la dernière synthèse de l’analyste et le verdict de chacune de ses citations pour `dossier`.
+pub fn memoriser(reponse: &str, dossier: &Path) {
+    let propre = crate::utils::strip_think_tag(reponse);
+    let propre = propre.trim();
+    if propre.is_empty() {
+        return;
+    }
+    let mut verifiees = vec![];
+    let mut invalides = vec![];
+    for (citation, verdict) in verifier(propre, dossier) {
+        match verdict {
+            Verdict::Ok => verifiees.push(citation),
+            Verdict::Absent => invalides.push(format!("✗ {citation} — fichier introuvable")),
+            Verdict::HorsLimite(total) => {
+                invalides.push(format!("✗ {citation} — ligne absente (fichier de {total} lignes)"))
+            }
+        }
+    }
+    let total = propre.chars().count();
+    let mut synthese: String = propre.chars().take(SYNTHESE_MAX_CARACTERES).collect();
+    if total > SYNTHESE_MAX_CARACTERES {
+        synthese.push_str("\n[… synthèse tronquée]");
+    }
+    *DERNIER_RAPPORT.lock().unwrap_or_else(|e| e.into_inner()) = Some(RapportAnalyste {
+        dossier: dossier.to_path_buf(),
+        synthese,
+        verifiees,
+        invalides,
+    });
+}
+
+/// Indique si un rapport d’analyste est prêt à être transmis dans `dossier`.
+pub fn a_rapport_pour(dossier: &Path) -> bool {
+    DERNIER_RAPPORT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|r| r.dossier == dossier)
+}
+
+/// Bloc injecté dans la consigne de l’agent `code` (`build`) ou `plan` pour transmettre le rapport vérifié.
+pub fn consigne_relais(nom_agent: &str, dossier: &Path) -> Option<String> {
+    if !matches!(nom_agent, "code" | "plan") {
+        return None;
+    }
+    let garde = DERNIER_RAPPORT.lock().unwrap_or_else(|e| e.into_inner());
+    let rapport = garde.as_ref().filter(|r| r.dossier == dossier)?;
+    let mut bloc = String::from(
+        "\n\n# Rapport vérifié de l’analyste\nSynthèse transmise par l’agent `analyst` pour ce dossier, avec la vérification automatique des références `fichier:ligne` :\n",
+    );
+    if rapport.verifiees.is_empty() && rapport.invalides.is_empty() {
+        bloc.push_str("- Aucune référence `fichier:ligne` citée.\n");
+    } else {
+        if !rapport.verifiees.is_empty() {
+            bloc.push_str(&format!(
+                "- Références vérifiées (✓) : {}\n",
+                rapport.verifiees.join(", ")
+            ));
+        }
+        for invalide in &rapport.invalides {
+            bloc.push_str(&format!(
+                "- Référence invalide : {invalide} (ne pas s’y fier sans relire avec fs_read ou fs_grep)\n"
+            ));
+        }
+    }
+    bloc.push_str("\nSynthèse de l’analyste :\n");
+    bloc.push_str(&rapport.synthese);
+    Some(bloc)
+}
+
+#[cfg(test)]
+pub(crate) fn effacer_memoire_test() {
+    *DERNIER_RAPPORT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,5 +199,33 @@ mod tests {
     #[test]
     fn sortie_sans_reference_ne_produit_rien() {
         assert!(rapport("rien à vérifier ici", Path::new(".")).is_empty());
+    }
+
+    #[test]
+    fn rapport_analyste_est_transmis_a_build_avec_verdicts() {
+        effacer_memoire_test();
+        let dir = std::env::temp_dir().join(format!("aichat-relais-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "fn un() {}\nfn deux() {}\n").unwrap();
+
+        memoriser(
+            "<think>réflexion interne</think>Le point d’entrée est dans src/lib.rs:2, pas dans src/lib.rs:99.",
+            &dir,
+        );
+        assert!(a_rapport_pour(&dir));
+        assert!(!a_rapport_pour(&dir.join("autre")));
+        assert!(consigne_relais("analyst", &dir).is_none());
+
+        let bloc = consigne_relais("code", &dir).expect("bloc attendu pour build/code");
+        assert!(!bloc.contains("réflexion interne"), "{bloc}");
+        assert!(bloc.contains("Références vérifiées (✓) : src/lib.rs:2"), "{bloc}");
+        assert!(bloc.contains("✗ src/lib.rs:99 — ligne absente"), "{bloc}");
+        assert!(bloc.contains("Le point d’entrée est dans src/lib.rs:2"), "{bloc}");
+        assert!(consigne_relais("plan", &dir).is_some());
+        assert!(consigne_relais("code", &dir.join("autre")).is_none());
+
+        effacer_memoire_test();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
