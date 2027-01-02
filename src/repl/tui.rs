@@ -1276,7 +1276,12 @@ pub async fn run_tui(
                         loop {
                             tokio::select! {
                                 res = &mut appel => break res,
-                                Some(evt) = progres_rx.recv() => appliquer_progres(&mut history, &mut live, evt),
+                                Some(evt) = progres_rx.recv() => {
+                                    appliquer_progres(&mut history, &mut live, evt);
+                                    while let Ok(suite) = progres_rx.try_recv() {
+                                        appliquer_progres(&mut history, &mut live, suite);
+                                    }
+                                }
                                 _ = image.tick() => {
                                     lire_pendant_generation(&mut saisie, &mut tui.defilement, &mut avis, &abort_signal)?;
                                     let vue = Vue {

@@ -2,7 +2,10 @@ use super::*;
 
 use crate::{
     config::{Config, GlobalConfig, Input},
-    function::{eval_tool_calls_async, FunctionDeclaration, ToolCall, ToolResult},
+    function::{
+        eval_tool_calls_async, eval_tool_calls_with_progres, FunctionDeclaration, ToolCall,
+        ToolResult,
+    },
     render::render_stream,
     utils::*,
 };
@@ -525,7 +528,10 @@ pub async fn call_chat_completions_live(
         bail!("Interrompu.");
     }
     ret?;
-    Ok((text, eval_tool_calls_async(client.global_config(), tool_calls).await?))
+    Ok((
+        text,
+        eval_tool_calls_with_progres(client.global_config(), tool_calls, Some(progres)).await?,
+    ))
 }
 
 const BALISE_RAISONNEMENT: &str = "<think>";

@@ -1,4 +1,5 @@
 use crate::{
+    client::Progres,
     config::{Agent, Config, GlobalConfig},
     utils::*,
 };
@@ -40,12 +41,22 @@ pub fn eval_tool_calls(config: &GlobalConfig, calls: Vec<ToolCall>) -> Result<Ve
 /// Comme `eval_tool_calls`, mais chaque outil tourne hors du runtime : l’interface reste
 /// réactive pendant une commande longue ou une confirmation.
 pub async fn eval_tool_calls_async(config: &GlobalConfig, calls: Vec<ToolCall>) -> Result<Vec<ToolResult>> {
+    eval_tool_calls_with_progres(config, calls, None).await
+}
+
+/// Comme `eval_tool_calls_async`, en diffusant en direct au TUI la sortie des commandes `cmd_run`.
+pub async fn eval_tool_calls_with_progres(
+    config: &GlobalConfig,
+    calls: Vec<ToolCall>,
+    progres: Option<tokio::sync::mpsc::UnboundedSender<Progres>>,
+) -> Result<Vec<ToolResult>> {
     let calls = preparer_appels(calls)?;
     let mut valeurs = vec![];
     for call in calls {
         let config = config.clone();
+        let progres = progres.clone();
         let couple = tokio::task::spawn_blocking(move || {
-            let valeur = match call.eval(&config) {
+            let valeur = match call.eval_avec_progres(&config, progres.as_ref()) {
                 Ok(value) => value,
                 Err(err) => erreur_outil(&call.name, &err),
             };
@@ -268,6 +279,14 @@ impl ToolCall {
     }
 
     pub fn eval(&self, config: &GlobalConfig) -> Result<Value> {
+        self.eval_avec_progres(config, None)
+    }
+
+    pub fn eval_avec_progres(
+        &self,
+        config: &GlobalConfig,
+        progres: Option<&tokio::sync::mpsc::UnboundedSender<Progres>>,
+    ) -> Result<Value> {
         if crate::mcp::est_outil(&self.name) {
             mcp_autorise(config.read().perm_level(), &self.name)?;
             let resume = crate::mcp::resume_appel(&self.name, &self.arguments);
@@ -282,7 +301,7 @@ impl ToolCall {
         }
         if let Some(args) = self.builtin_arguments(config) {
             check_tool_perm(config, &self.name, &args)?;
-            return eval_builtin_tool(config, &self.name, &args);
+            return eval_builtin_tool(config, &self.name, &args, progres);
         }
 
         let (call_name, cmd_name, mut cmd_args, envs) = match &config.read().agent {
@@ -550,7 +569,12 @@ fn arg_str<'a>(args: &'a Value, key: &str, tool: &str) -> Result<&'a str> {
         .ok_or_else(|| anyhow!("Argument manquant : '{key}' pour {tool}"))
 }
 
-fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<Value> {
+fn eval_builtin_tool(
+    config: &GlobalConfig,
+    name: &str,
+    args: &Value,
+    progres: Option<&tokio::sync::mpsc::UnboundedSender<Progres>>,
+) -> Result<Value> {
     match name {
         "fs_read" => {
             let path = arg_str(args, "path", name)?;
@@ -653,7 +677,7 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
                 let Ok(texte) = fs::read_to_string(fichier) else {
                     return true;
                 };
-                if texte.contains(' ') {
+                if texte.contains('\0') {
                     return true;
                 }
                 parcourus += 1;
@@ -768,7 +792,10 @@ fn eval_builtin_tool(config: &GlobalConfig, name: &str, args: &Value) -> Result<
             if !confirmer_commande(commande) {
                 bail!("Commande refusée par l’utilisateur : {commande}");
             }
-            executer_commande(commande)
+            match progres {
+                Some(progres) => executer_commande_en_direct(commande, progres),
+                None => executer_commande(commande),
+            }
         }
         _ => bail!("Outil intégré inconnu : {name}"),
     }
@@ -879,6 +906,9 @@ pub fn reinitialiser_interruption() {
     INTERRUPTION.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Nombre maximal de lignes diffusées en direct dans le TUI pendant un `cmd_run`.
+const DIRECT_SORTIE_LIGNES_MAX: usize = 200;
+
 /// Lance la commande via `sh -c` dans le dossier courant, avec délai et sortie bornée.
 pub(crate) fn executer_commande(commande: &str) -> Result<Value> {
     executer_avec(commande, None, &INTERRUPTION)
@@ -892,19 +922,75 @@ pub(crate) fn executer_commande_avec_flux(
     executer_avec(commande, direct, &INTERRUPTION)
 }
 
+/// Exécute `cmd_run` en envoyant son encadré et ses lignes au fil de l’eau au TUI.
+fn executer_commande_en_direct(
+    commande: &str,
+    progres: &tokio::sync::mpsc::UnboundedSender<Progres>,
+) -> Result<Value> {
+    let _ = progres.send(Progres::Ligne(format!("┌ sortie · {commande}")));
+    let mut diffusees = 0usize;
+    let resultat = executer_avec_rappel(
+        commande,
+        Some(&mut |ligne: &str| {
+            if diffusees < DIRECT_SORTIE_LIGNES_MAX {
+                let _ = progres.send(Progres::Ligne(format!("│ {ligne}")));
+            } else if diffusees == DIRECT_SORTIE_LIGNES_MAX {
+                let _ = progres.send(Progres::Ligne(format!(
+                    "│ … affichage direct limité à {DIRECT_SORTIE_LIGNES_MAX} lignes"
+                )));
+            }
+            diffusees += 1;
+        }),
+        &INTERRUPTION,
+    );
+    match &resultat {
+        Ok(valeur) => {
+            let code = valeur["code"].as_i64().unwrap_or(-1);
+            let _ = progres.send(Progres::Ligne(format!("└ code {code}")));
+        }
+        Err(err) => {
+            let _ = progres.send(Progres::Ligne(format!("└ {err}")));
+        }
+    }
+    resultat
+}
+
 fn executer_avec(
     commande: &str,
     direct: Option<tokio::sync::mpsc::UnboundedSender<String>>,
     interruption: &std::sync::atomic::AtomicBool,
 ) -> Result<Value> {
+    match direct {
+        Some(canal) => {
+            let mut rappel = |ligne: &str| {
+                let _ = canal.send(ligne.to_string());
+            };
+            executer_avec_rappel(commande, Some(&mut rappel), interruption)
+        }
+        None => executer_avec_rappel(commande, None, interruption),
+    }
+}
+
+fn executer_avec_rappel(
+    commande: &str,
+    mut sur_ligne: Option<&mut dyn FnMut(&str)>,
+    interruption: &std::sync::atomic::AtomicBool,
+) -> Result<Value> {
     use std::io::{BufRead, BufReader, Read};
     use std::sync::atomic::Ordering;
-    let mut enfant = Command::new("sh")
-        .arg("-c")
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
         .arg(commande)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Nouveau groupe de processus : l’interruption arrête sh et tous ses sous-processus.
+        cmd.process_group(0);
+    }
+    let mut enfant = cmd
         .spawn()
         .with_context(|| format!("Impossible de lancer la commande : {commande}"))?;
     let (envoi, reception) = mpsc::channel::<String>();
@@ -937,7 +1023,7 @@ fn executer_avec(
     let mut texte = String::new();
     let statut = loop {
         while let Ok(ligne) = reception.try_recv() {
-            transmettre(&mut texte, &direct, ligne);
+            transmettre(&mut texte, &mut sur_ligne, &ligne);
         }
         if let Some(statut) = enfant.try_wait()? {
             break statut;
@@ -954,7 +1040,7 @@ fn executer_avec(
     };
     // Fin de sortie : les lecteurs peuvent encore avoir quelques lignes à rendre.
     while let Ok(ligne) = reception.recv_timeout(Duration::from_millis(300)) {
-        transmettre(&mut texte, &direct, ligne);
+        transmettre(&mut texte, &mut sur_ligne, &ligne);
     }
     let total = texte.chars().count();
     let texte: String = if total > COMMANDE_SORTIE_MAX {
@@ -970,15 +1056,30 @@ fn executer_avec(
     }))
 }
 
-fn transmettre(texte: &mut String, direct: &Option<tokio::sync::mpsc::UnboundedSender<String>>, ligne: String) {
-    if let Some(direct) = direct {
-        let _ = direct.send(ligne.clone());
+fn transmettre(texte: &mut String, sur_ligne: &mut Option<&mut dyn FnMut(&str)>, ligne: &str) {
+    if let Some(rappel) = sur_ligne.as_mut() {
+        rappel(ligne);
     }
-    texte.push_str(&ligne);
+    texte.push_str(ligne);
     texte.push('\n');
 }
 
 fn arreter(enfant: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        if let Ok(pid) = i32::try_from(enfant.id()) {
+            if pid > 0 {
+                // `process_group(0)` fait de sh le chef de groupe : `-pid` cible tout le groupe.
+                unsafe {
+                    let _ = kill(-pid, SIGKILL);
+                }
+            }
+        }
+    }
     let _ = enfant.kill();
     let _ = enfant.wait();
 }
@@ -1482,5 +1583,65 @@ mod tests_outils_lecture {
         let resultat = fil.join().unwrap();
         assert!(resultat.unwrap_err().to_string().contains("interrompue"));
         assert!(debut.elapsed() < Duration::from_secs(10));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interruption_tue_aussi_les_processus_fils_du_groupe() {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let drapeau = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let drapeau_thread = drapeau.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let fil = std::thread::spawn(move || {
+            executer_avec("sleep 30 </dev/null >/dev/null 2>&1 & echo $!; wait", Some(tx), &drapeau_thread)
+        });
+        let pid_fils: i32 = loop {
+            if let Ok(ligne) = rx.try_recv() {
+                if let Ok(pid) = ligne.trim().parse::<i32>() {
+                    break pid;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(unsafe { kill(pid_fils, 0) } == 0, "le sous-processus devrait tourner avant interruption");
+        drapeau.store(true, std::sync::atomic::Ordering::Relaxed);
+        let resultat = fil.join().unwrap();
+        assert!(resultat.unwrap_err().to_string().contains("interrompue"));
+        // Laisser quelques millisecondes au noyau pour nettoyer le processus fils tué.
+        let mut mort = false;
+        for _ in 0..30 {
+            if unsafe { kill(pid_fils, 0) } != 0 {
+                mort = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(mort, "le sous-processus {pid_fils} aurait dû être tué avec son groupe");
+    }
+
+    #[test]
+    fn cmd_run_en_direct_diffuse_encadre_lignes_et_code() {
+        reinitialiser_interruption();
+        let commande = "printf 'alpha\\nbeta\\n'; exit 3";
+        memoriser_pour_session(&format!("cmd:{commande}"));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let appel = ToolCall::new("cmd_run".into(), json!({"commande": commande}), None);
+        let sortie = appel.eval_avec_progres(&config_rwx(), Some(&tx)).unwrap();
+        assert_eq!(sortie["code"], 3);
+        let mut recues = vec![];
+        while let Ok(Progres::Ligne(ligne)) = rx.try_recv() {
+            recues.push(ligne);
+        }
+        assert_eq!(
+            recues,
+            vec![
+                format!("┌ sortie · {commande}"),
+                "│ alpha".to_string(),
+                "│ beta".to_string(),
+                "└ code 3".to_string(),
+            ]
+        );
     }
 }

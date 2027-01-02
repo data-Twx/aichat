@@ -657,7 +657,8 @@ async fn ask_avec_progres(
         for result in &tool_results {
             emettre(&mut files, &progres, ligne_outil_avec_contexte(result, tour, &cwd));
             // Commande refusée : pas de code de retour, donc pas de cadre de sortie vide.
-            if result.call.name == "cmd_run" && result.output.get("code").is_some() {
+            // En direct (TUI), la sortie a déjà été diffusée au fil de l’eau pendant cmd_run.
+            if !en_direct && result.call.name == "cmd_run" && result.output.get("code").is_some() {
                 for ligne in bloc_sortie_commande(&result.output) {
                     emettre(&mut files, &progres, ligne);
                 }
