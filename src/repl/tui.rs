@@ -214,6 +214,109 @@ fn menu_entries(completer: &mut super::completer::ReplCompleter, input: &str) ->
         .collect()
 }
 
+/// Cellule de l’écran : caractère, couleur et style inverse.
+#[derive(Clone, PartialEq)]
+struct Cellule {
+    c: char,
+    couleur: Color,
+    inverse: bool,
+}
+
+/// Écran construit en mémoire ; seules les lignes modifiées sont envoyées au terminal.
+#[derive(Clone, PartialEq)]
+struct Ecran {
+    largeur: usize,
+    hauteur: usize,
+    cellules: Vec<Cellule>,
+}
+
+/// Dernière image envoyée : sert à n’envoyer que les lignes qui changent (pas de clignotement).
+static PRECEDENT: std::sync::Mutex<Option<Ecran>> = std::sync::Mutex::new(None);
+
+fn invalider_image() {
+    if let Ok(mut precedent) = PRECEDENT.lock() {
+        *precedent = None;
+    }
+}
+
+impl Ecran {
+    fn nouveau(largeur: usize, hauteur: usize) -> Self {
+        let vide = Cellule { c: ' ', couleur: Color::Reset, inverse: false };
+        Self { largeur, hauteur, cellules: vec![vide; largeur * hauteur] }
+    }
+
+    fn ecrire(&mut self, x: usize, y: usize, texte: &str, couleur: Color) {
+        self.ecrire_style(x, y, texte, couleur, false);
+    }
+
+    fn ecrire_style(&mut self, x: usize, y: usize, texte: &str, couleur: Color, inverse: bool) {
+        if y >= self.hauteur {
+            return;
+        }
+        let mut colonne = x;
+        for ch in texte.chars() {
+            let largeur = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+            if largeur == 0 {
+                continue;
+            }
+            if colonne + largeur > self.largeur {
+                break;
+            }
+            let index = y * self.largeur + colonne;
+            self.cellules[index] = Cellule { c: ch, couleur, inverse };
+            if largeur == 2 && colonne + 1 < self.largeur {
+                self.cellules[index + 1] = Cellule { c: '\0', couleur, inverse };
+            }
+            colonne += largeur;
+        }
+    }
+
+    /// Envoie au terminal les lignes différentes de l’image précédente (tout l’écran si la taille change).
+    fn afficher(&self, out: &mut std::io::Stdout, precedent: Option<&Ecran>) -> Result<()> {
+        let complet = precedent.map_or(true, |p| p.largeur != self.largeur || p.hauteur != self.hauteur);
+        if complet {
+            queue!(out, Clear(ClearType::All))?;
+        }
+        for y in 0..self.hauteur {
+            let ligne = &self.cellules[y * self.largeur..(y + 1) * self.largeur];
+            if !complet {
+                if let Some(p) = precedent {
+                    if &p.cellules[y * self.largeur..(y + 1) * self.largeur] == ligne {
+                        continue;
+                    }
+                }
+            }
+            queue!(out, MoveTo(0, y as u16))?;
+            let mut i = 0;
+            while i < ligne.len() {
+                let cellule = &ligne[i];
+                let mut fin = i;
+                let mut texte = String::new();
+                while fin < ligne.len() && ligne[fin].couleur == cellule.couleur && ligne[fin].inverse == cellule.inverse {
+                    if ligne[fin].c != '\0' {
+                        texte.push(ligne[fin].c);
+                    }
+                    fin += 1;
+                }
+                queue!(out, SetForegroundColor(accent(cellule.couleur)))?;
+                if cellule.inverse {
+                    queue!(out, SetAttribute(Attribute::Reverse))?;
+                }
+                queue!(out, Print(texte), SetAttribute(Attribute::Reset), ResetColor)?;
+                i = fin;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Espace de remplissage jusqu’à la largeur, pour effacer le reste de la ligne.
+fn remplir_ligne(texte: &str, largeur: usize) -> String {
+    let texte = truncate(texte, largeur);
+    let manque = largeur.saturating_sub(unicode_width::UnicodeWidthStr::width(texte.as_str()));
+    format!("{texte}{}", " ".repeat(manque))
+}
+
 fn draw(
     out: &mut std::io::Stdout,
     config: &GlobalConfig,
@@ -224,21 +327,16 @@ fn draw(
     menu_sel: usize,
 ) -> Result<()> {
     let (width, height) = terminal::size()?;
-    let width = width as usize;
+    let width = (width as usize).saturating_sub(1);
     let height = height as usize;
-    let width = width.saturating_sub(1);
     if height < 10 || width < 10 {
         queue!(out, Clear(ClearType::All), MoveTo(0, 0), Print("> Terminal trop petit pour le TUI"))?;
         out.flush()?;
+        invalider_image();
         return Ok(());
     }
-    // Image complète envoyée d’un bloc : évite le clignotement entre effacement et dessin.
-    queue!(out, BeginSynchronizedUpdate)?;
-    for row in 0..height {
-        queue!(out, MoveTo(0, row as u16), Clear(ClearType::CurrentLine))?;
-    }
-    queue!(out, MoveTo(0, 0))?;
-    queue!(out, SetForegroundColor(accent(Color::Cyan)), SetAttribute(Attribute::Bold), Print(truncate(&header_line(config), width)), SetAttribute(Attribute::Reset), ResetColor)?;
+    let mut e = Ecran::nouveau(width, height);
+    e.ecrire(0, 0, &truncate(&header_line(config), width), Color::Cyan);
     let (tabs, saved_sessions) = {
         let cfg = config.read();
         let saved = tui_session_names(config);
@@ -249,17 +347,18 @@ fn draw(
         }
         (tabs, saved)
     };
-    queue!(out, MoveTo(0, 1), SetForegroundColor(accent(Color::Green)), Print(truncate(&tabs, width)), ResetColor)?;
-    queue!(out, MoveTo(0, 2), SetForegroundColor(accent(Color::DarkGrey)), Print("─".repeat(width)), ResetColor)?;
+    e.ecrire(0, 1, &truncate(&tabs, width), Color::Green);
+    e.ecrire(0, 2, &"─".repeat(width), Color::DarkGrey);
+
     let sidebar_width = if width >= 70 { (width / 3).min(32) } else { 0 };
     let panel_width = if width >= 110 { width * 3 / 10 } else { 0 };
     let chat_width = width - sidebar_width - panel_width;
-    // Fenêtres : bordure haute à la ligne 2, bordure basse à height-4, contenu entre les deux.
+    // Fenêtres : bordure haute à la ligne 2, bordure basse à height-6, contenu entre les deux.
     let (haut, bas) = (2usize, height - 6);
     let (contenu_haut, contenu_rows) = (haut + 1, bas.saturating_sub(haut + 1));
     if sidebar_width > 0 {
         let mut sidebar = vec!["  DOSSIER COURANT".to_string()];
-        sidebar.extend(wrap_line(&std::env::current_dir()?.display().to_string(), sidebar_width.saturating_sub(6)).into_iter().map(|line| format!("  {line}")));
+        sidebar.extend(wrap_line(&std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default(), sidebar_width.saturating_sub(6)).into_iter().map(|line| format!("  {line}")));
         sidebar.push(String::new());
         sidebar.push("  RAG INSTALLÉS".to_string());
         let rags = Config::list_rags();
@@ -283,11 +382,11 @@ fn draw(
                 sidebar.push(format!("{} {}. {}", marker, index + 1, name));
             }
         }
-        cadre(out, 0, haut, sidebar_width, bas - haut + 1, "Projet", Color::DarkGrey)?;
+        cadre(&mut e, 0, haut, sidebar_width, bas - haut + 1, "Projet", Color::DarkGrey);
         for (row, line) in sidebar.iter().take(contenu_rows).enumerate() {
             let section = line.starts_with("  DOSSIER") || line.starts_with("  RAG ") || line.starts_with("  SESSIONS");
             let color = if section { Color::Cyan } else if line.contains('●') { Color::Green } else { Color::Reset };
-            queue!(out, MoveTo(1, (contenu_haut + row) as u16), SetForegroundColor(accent(color)), Print(truncate(line, sidebar_width.saturating_sub(3))), ResetColor)?;
+            e.ecrire(1, contenu_haut + row, &truncate(line, sidebar_width.saturating_sub(3)), color);
         }
     }
 
@@ -303,40 +402,35 @@ fn draw(
     *scroll = (*scroll).min(max_scroll);
     let end = wrapped.len() - *scroll;
     let start = end.saturating_sub(contenu_rows);
-    let visibles = &wrapped[start..end];
     let titre_chat = if *scroll > 0 { format!("Conversation · {} plus bas", scroll) } else { "Conversation".to_string() };
-    cadre(out, chat_x, haut, chat_width, bas - haut + 1, &titre_chat, Color::DarkGrey)?;
-    for (row, (line, color)) in visibles.iter().enumerate() {
-        queue!(out, MoveTo((chat_x + 1) as u16, (contenu_haut + row) as u16), SetForegroundColor(accent(*color)), Print(truncate(line, inner_w)), ResetColor)?;
+    cadre(&mut e, chat_x, haut, chat_width, bas - haut + 1, &titre_chat, Color::DarkGrey);
+    for (row, (line, color)) in wrapped[start..end].iter().enumerate() {
+        e.ecrire(chat_x + 1, contenu_haut + row, &truncate(line, inner_w), *color);
     }
     if *scroll > 0 {
         let indice = format!(" ↑ {} lignes au-dessus · Fin : bas ", start);
-        queue!(out, MoveTo((chat_x + 2) as u16, bas as u16), SetForegroundColor(accent(Color::Yellow)), Print(truncate(&indice, inner_w.saturating_sub(2))), ResetColor)?;
+        e.ecrire(chat_x + 2, bas, &truncate(&indice, inner_w.saturating_sub(2)), Color::Yellow);
     }
 
     if panel_width > 0 {
         let x = width - panel_width;
-        cadre(out, x, haut, panel_width, bas - haut + 1, "Activité", Color::DarkGrey)?;
+        cadre(&mut e, x, haut, panel_width, bas - haut + 1, "Activité", Color::DarkGrey);
         for (row, (line, color)) in lignes_activite(history).iter().take(contenu_rows).enumerate() {
-            let texte = truncate(&format!(" {line}"), panel_width.saturating_sub(3));
-            queue!(out, MoveTo((x + 1) as u16, (contenu_haut + row) as u16), SetForegroundColor(accent(*color)), Print(texte), ResetColor)?;
+            e.ecrire(x + 1, contenu_haut + row, &truncate(&format!(" {line}"), panel_width.saturating_sub(3)), *color);
         }
     }
+
     let menu_rows = menu.len().min(height.saturating_sub(10));
     let debut = (menu_sel + 1).saturating_sub(menu_rows);
     for (offset, (name, description)) in menu.iter().skip(debut).take(menu_rows).enumerate() {
         let row = height - 6 - menu_rows + offset;
-        let text = truncate(&format!("  {name:<14} {description}"), width);
-        queue!(out, MoveTo(0, row as u16), Clear(ClearType::UntilNewLine))?;
-        if debut + offset == menu_sel {
-            queue!(out, SetAttribute(Attribute::Reverse), Print(text), SetAttribute(Attribute::Reset))?;
-        } else {
-            queue!(out, SetForegroundColor(accent(Color::Cyan)), Print(text), ResetColor)?;
-        }
+        let text = remplir_ligne(&format!("  {name:<14} {description}"), width);
+        e.ecrire_style(0, row, &text, if debut + offset == menu_sel { Color::Reset } else { Color::Cyan }, debut + offset == menu_sel);
     }
+
     // Saisie sur deux lignes : la première pour écrire, la seconde pour modèle et débit.
     let (saisie_x, saisie_w) = (sidebar_width, chat_width);
-    cadre(out, saisie_x, height - 5, saisie_w, 4, "Saisie", Color::Green)?;
+    cadre(&mut e, saisie_x, height - 5, saisie_w, 4, "Saisie", Color::Green);
     let inner = saisie_w.saturating_sub(4).max(1);
     let (texte, couleur) = if input.is_empty() {
         ("› Tapez ou dictez (Hex) · Entrée envoie".to_string(), Color::DarkGrey)
@@ -344,40 +438,44 @@ fn draw(
         (format!("› {input}"), Color::Green)
     };
     let visible = wrap_line(&texte, inner).pop().unwrap_or_default();
-    queue!(out, MoveTo((saisie_x + 2) as u16, (height - 4) as u16), SetForegroundColor(accent(couleur)), Print(&visible), ResetColor)?;
+    e.ecrire(saisie_x + 2, height - 4, &visible, couleur);
     let cursor_x = (saisie_x + 2 + unicode_width::UnicodeWidthStr::width(visible.as_str())).min(saisie_x + saisie_w - 2) as u16;
     let debit = match crate::client::DEBIT_DERNIER.lock().ok().and_then(|d| *d) {
         Some(v) => format!("{v:.1} tok/s (estimé)"),
         None => "— tok/s".to_string(),
     };
     let modele = config.read().current_model().id();
-    let infos = format!("{modele}  ·  {debit}");
-    queue!(out, MoveTo((saisie_x + 2) as u16, (height - 3) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate(&infos, inner)), ResetColor)?;
-    queue!(out, MoveTo(0, (height - 1) as u16), SetForegroundColor(accent(Color::DarkGrey)), Print(truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width)), ResetColor)?;
-    // Laisser le curseur dans la saisie après le dessin du pied de page.
+    e.ecrire(saisie_x + 2, height - 3, &truncate(&format!("{modele}  ·  {debit}"), inner), Color::DarkGrey);
+    e.ecrire(0, height - 1, &truncate("  Ctrl+P Commandes  ·  Ctrl+T Session  ·  Alt+0–9 Onglets  ·  PgUp/PgDn Historique  ·  Échap Quitter", width), Color::DarkGrey);
+
+    // Envoi d’un bloc : seules les lignes modifiées, curseur replacé dans la saisie.
+    queue!(out, BeginSynchronizedUpdate)?;
+    if let Ok(mut precedent) = PRECEDENT.lock() {
+        e.afficher(out, precedent.as_ref())?;
+        *precedent = Some(e);
+    }
     queue!(out, MoveTo(cursor_x, (height - 4) as u16), Show, EndSynchronizedUpdate)?;
     out.flush()?;
     Ok(())
 }
 
-
 /// Fenêtre à bordure arrondie (╭╮╰╯) avec un titre dans la bordure haute.
-fn cadre(out: &mut std::io::Stdout, x: usize, y: usize, w: usize, h: usize, titre: &str, couleur: Color) -> Result<()> {
+fn cadre(e: &mut Ecran, x: usize, y: usize, w: usize, h: usize, titre: &str, couleur: Color) {
     if w < 4 || h < 3 {
-        return Ok(());
+        return;
     }
     let interieur = w - 2;
     let entete = truncate(&format!("─ {titre} "), interieur);
     let reste = interieur.saturating_sub(unicode_width::UnicodeWidthStr::width(entete.as_str()));
-    queue!(out, MoveTo(x as u16, y as u16), SetForegroundColor(accent(couleur)), Print(format!("╭{entete}{}╮", "─".repeat(reste))))?;
+    e.ecrire(x, y, &format!("╭{entete}{}╮", "─".repeat(reste)), couleur);
     for row in 1..h - 1 {
-        queue!(out, MoveTo(x as u16, (y + row) as u16), Print("│"), MoveTo((x + w - 1) as u16, (y + row) as u16), Print("│"))?;
+        e.ecrire(x, y + row, "│", couleur);
+        e.ecrire(x + w - 1, y + row, "│", couleur);
     }
-    queue!(out, MoveTo(x as u16, (y + h - 1) as u16), Print(format!("╰{}╯", "─".repeat(interieur))), ResetColor)?;
-    Ok(())
+    e.ecrire(x, y + h - 1, &format!("╰{}╯", "─".repeat(interieur)), couleur);
 }
 
-/// Nombre de lignes d’un défilement par page, d’après la taille du terminal.
+/// Nombre de lignes d’une page pour PgUp/PgDn, selon la hauteur du terminal.
 fn page_defilement() -> usize {
     let (_, hauteur) = terminal::size().unwrap_or((80, 24));
     (hauteur as usize).saturating_sub(8).max(3)
@@ -407,12 +505,14 @@ fn lignes_activite(history: &[String]) -> Vec<(String, Color)> {
 }
 
 fn clear_for_prompt(out: &mut std::io::Stdout) -> Result<()> {
+    invalider_image();
     execute!(out, Clear(ClearType::All), MoveTo(0, 0), ResetColor)?;
     out.flush()?;
     Ok(())
 }
 
 pub(super) fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
+    invalider_image();
     terminal::enable_raw_mode()?;
     if let Err(err) = execute!(out, EnterAlternateScreen, Hide, EnableMouseCapture, EnableBracketedPaste) {
         let _ = terminal::disable_raw_mode();
@@ -422,6 +522,7 @@ pub(super) fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
 }
 
 pub(super) fn leave_screen(out: &mut std::io::Stdout) -> Result<()> {
+    invalider_image();
     let screen = execute!(out, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, Show, ResetColor);
     let raw = terminal::disable_raw_mode();
     screen?;
