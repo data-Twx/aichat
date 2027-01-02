@@ -56,6 +56,15 @@ pub async fn eval_tool_calls_with_progres(
     for call in calls {
         if abort.aborted() { bail!("Interrompu."); }
         if call.name == "sous_agent" && call.builtin_arguments(config).is_some() {
+            let autorise = {
+                let cfg = config.read();
+                cfg.select_functions(&cfg.extract_role()).unwrap_or_default()
+                    .iter().any(|declaration| declaration.name == "sous_agent")
+            };
+            if !autorise {
+                valeurs.push((call, json!({"error": "Sous-agent non autorisé pour le rôle actif."})));
+                continue;
+            }
             let args = call.builtin_arguments(config).unwrap_or_default();
             let valeur = match executer_sous_agent(config, &args, progres.as_ref(), abort.clone()).await {
                 Ok(v) => v,
@@ -2481,6 +2490,15 @@ mod tests_outils_lecture {
             create_abort_signal()
         ).await.unwrap_err();
         assert!(erreur.to_string().contains("analyst et plan"));
+        let config = config_rwx();
+        config.write().function_calling = false;
+        let appel = ToolCall::new("sous_agent".into(), json!({"agent":"analyst", "mission":"lire"}), None);
+        let resultat = eval_tool_calls_async(&config, vec![appel], create_abort_signal()).await.unwrap();
+        assert!(resultat[0].output["error"].as_str().unwrap().contains("non autorisé"));
+        let interruption = create_abort_signal();
+        interruption.set_ctrlc();
+        let appel = ToolCall::new("fs_write".into(), json!({"path":"ne-pas-creer", "content":"x"}), None);
+        assert!(eval_tool_calls_async(&config, vec![appel], interruption).await.is_err());
     }
     use parking_lot::RwLock;
     use std::sync::Arc;
