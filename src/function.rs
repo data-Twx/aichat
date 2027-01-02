@@ -1893,6 +1893,9 @@ fn remplacer_intelligent(
     }
 
     let eol = if contenu.contains("\r\n") { "\r\n" } else { "\n" };
+    // La reconstruction ligne par ligne ne doit jamais modifier silencieusement
+    // les séparateurs présents ailleurs dans un fichier aux fins de ligne mixtes.
+    let fins_mixtes = contenu.contains("\r\n") && contenu.replace("\r\n", "").contains('\n');
     let termine_par_nl = contenu.ends_with('\n');
     let lignes_contenu: Vec<&str> = contenu.lines().collect();
     let lignes_old: Vec<&str> = old.lines().collect();
@@ -1904,6 +1907,12 @@ fn remplacer_intelligent(
         let contenu_norm: Vec<&str> = lignes_contenu.iter().map(|l| l.trim_end()).collect();
         let positions = trouver_positions(&contenu_norm, &old_norm);
         if !positions.is_empty() {
+            if fins_mixtes {
+                bail!("{prefixe_err}fins de ligne mixtes dans '{path}' : remplacement approximatif refusé ; fournissez le texte exact.");
+            }
+            if positions.windows(2).any(|p| p[1] < p[0] + old_norm.len()) {
+                bail!("{prefixe_err}correspondances chevauchantes dans '{path}' : remplacement refusé.");
+            }
             if positions.len() > 1 && !toutes {
                 bail!(
                     "{prefixe_err}le texte apparaît {} fois dans '{path}' (fins de ligne ignorées) : ajoutez des lignes autour pour le rendre unique, ou passez toutes=true pour remplacer chaque occurrence.",
@@ -1931,6 +1940,22 @@ fn remplacer_intelligent(
             }
         }
         if !positions.is_empty() {
+            if fins_mixtes {
+                bail!("{prefixe_err}fins de ligne mixtes dans '{path}' : remplacement approximatif refusé ; fournissez le texte exact.");
+            }
+            if positions.windows(2).any(|p| p[1] < p[0] + lignes_old.len()) {
+                bail!("{prefixe_err}correspondances chevauchantes dans '{path}' : remplacement refusé.");
+            }
+            let indentation_avec_tabulation = |l: &str| {
+                l.chars().take_while(|c| *c == ' ' || *c == '\t').any(|c| c == '\t')
+            };
+            if lignes_old.iter().any(|l| indentation_avec_tabulation(l))
+                || nouvelles.iter().any(|l| indentation_avec_tabulation(l))
+                || positions.iter().any(|p| lignes_contenu[*p..*p + lignes_old.len()]
+                    .iter().any(|l| indentation_avec_tabulation(l)))
+            {
+                bail!("{prefixe_err}indentation avec tabulations dans '{path}' : remplacement approximatif refusé ; fournissez le texte exact.");
+            }
             if positions.len() > 1 && !toutes {
                 bail!(
                     "{prefixe_err}le texte apparaît {} fois dans '{path}' (indentation relative) : ajoutez des lignes autour pour le rendre unique, ou passez toutes=true pour remplacer chaque occurrence.",
@@ -2559,6 +2584,16 @@ mod tests_outils_lecture {
         assert!(res[2].as_str().unwrap().ends_with("-4- }"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edition_approximative_refuse_fins_mixtes_et_chevauchements() {
+        let err = remplacer_intelligent("avant\r\n  cible   \nfin\r\n", "  cible\n", "  autre\n", false, "test", "")
+            .unwrap_err().to_string();
+        assert!(err.contains("fins de ligne mixtes"), "{err}");
+        let err = remplacer_intelligent("x \nx \nx \n", "x\nx\n", "y\n", true, "test", "")
+            .unwrap_err().to_string();
+        assert!(err.contains("chevauchantes"), "{err}");
     }
 
     #[test]

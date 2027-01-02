@@ -725,6 +725,15 @@ async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif:
         println!("Utilisation : .auto <objectif>");
         return Ok(());
     }
+    {
+        let cfg = config.read();
+        if !cfg.function_calling {
+            bail!("Veuillez activer l’appel de fonctions avant d’utiliser .auto.");
+        }
+        if cfg.session.as_ref().is_some_and(|s| s.name() != crate::config::TEMP_SESSION_NAME) {
+            bail!(".auto ne prend pas encore en charge les sessions nommées : risque d’écraser une session homonyme d’un autre agent.");
+        }
+    }
     let phases = [
         ("analyst", "Analyse"),
         ("plan", "Planification"),
@@ -736,10 +745,15 @@ async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif:
             bail!("Interrompu.");
         }
         println!("── Phase {}/{} · {titre} ({agent}) ──", numero + 1, phases.len());
-        if config.read().agent.is_some() {
-            config.write().exit_agent()?;
+        if config.read().session.is_some() {
+            let nouvel_agent = crate::config::Agent::init(config, agent, abort_signal.clone()).await?;
+            config.write().changer_agent_en_gardant_session(nouvel_agent)?;
+        } else {
+            if config.read().agent.is_some() {
+                config.write().exit_agent()?;
+            }
+            Config::use_agent(config, agent, None, abort_signal.clone()).await?;
         }
-        Config::use_agent(config, agent, None, abort_signal.clone()).await?;
         let texte = if precedent.is_empty() {
             objectif.to_string()
         } else {
@@ -747,13 +761,21 @@ async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif:
         };
         let input = Input::from_str(config, &texte, None);
         ask(config, abort_signal.clone(), input, false, true).await?;
-        let sortie = config
-            .read()
-            .last_message
-            .as_ref()
-            .map(|m| m.output.clone())
-            .unwrap_or_default();
-        precedent = format!("# Sortie de la phase « {titre} » ({agent})\n{sortie}");
+        let sortie = {
+            let cfg = config.read();
+            let dernier = cfg.last_message.as_ref().context("Phase sans réponse du modèle")?;
+            if dernier.resume_hint.is_some() {
+                bail!("Phase {titre} inachevée après la limite de tours ; les phases suivantes ne seront pas lancées.");
+            }
+            if dernier.output.trim().is_empty() {
+                bail!("Phase {titre} sans réponse ; les phases suivantes ne seront pas lancées.");
+            }
+            dernier.output.clone()
+        };
+        if !precedent.is_empty() {
+            precedent.push_str("\n\n");
+        }
+        precedent.push_str(&format!("# Sortie de la phase « {titre} » ({agent})\n{sortie}"));
     }
     Ok(())
 }

@@ -1,5 +1,6 @@
 //! Mémoire persistante par projet : quelques notes durables par dépôt, rangées dans
-//! `~/.config/aichat/projets/` (jamais dans le dépôt lui-même). Aucun secret n'est accepté.
+//! `~/.config/aichat/projets/` (jamais dans le dépôt lui-même).
+//! La détection des secrets est indicative et ne garantit pas leur absence.
 
 use anyhow::{bail, Context, Result};
 use std::{
@@ -70,12 +71,18 @@ fn ecrire_notes(base: &Path, dossier: &Path, notes: &[String]) -> Result<()> {
     for note in notes {
         corps.push_str(&format!("- {note}\n"));
     }
-    fs::write(&fichier, corps).with_context(|| format!("Impossible d’écrire {}", fichier.display()))?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&fichier, fs::Permissions::from_mode(0o600));
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut sortie = fs::OpenOptions::new().write(true).create(true).mode(0o600)
+            .open(&fichier).with_context(|| format!("Impossible d’ouvrir {}", fichier.display()))?;
+        sortie.set_permissions(fs::Permissions::from_mode(0o600))?;
+        sortie.set_len(0)?;
+        sortie.write_all(corps.as_bytes())?;
     }
+    #[cfg(not(unix))]
+    fs::write(&fichier, corps).with_context(|| format!("Impossible d’écrire {}", fichier.display()))?;
     Ok(())
 }
 
