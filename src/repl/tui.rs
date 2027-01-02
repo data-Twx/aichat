@@ -7,7 +7,9 @@ use unicode_width::UnicodeWidthChar;
 use anyhow::Result;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
-    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    event::{
+        self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
+    },
     execute, queue,
     style::{Attribute, Color, Print, ResetColor, SetAttribute, SetForegroundColor},
     terminal::{
@@ -396,7 +398,7 @@ fn clear_for_prompt(out: &mut std::io::Stdout) -> Result<()> {
 
 pub(super) fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
     terminal::enable_raw_mode()?;
-    if let Err(err) = execute!(out, EnterAlternateScreen, Hide) {
+    if let Err(err) = execute!(out, EnterAlternateScreen, Hide, EnableMouseCapture) {
         let _ = terminal::disable_raw_mode();
         return Err(err.into());
     }
@@ -404,7 +406,7 @@ pub(super) fn enter_screen(out: &mut std::io::Stdout) -> Result<()> {
 }
 
 pub(super) fn leave_screen(out: &mut std::io::Stdout) -> Result<()> {
-    let screen = execute!(out, LeaveAlternateScreen, Show, ResetColor);
+    let screen = execute!(out, DisableMouseCapture, LeaveAlternateScreen, Show, ResetColor);
     let raw = terminal::disable_raw_mode();
     screen?;
     raw?;
@@ -464,8 +466,17 @@ pub async fn run_tui(
                 menu_sel = 0;
             }
             draw(&mut out, config, &history, &input, &mut scroll, &menu, menu_sel)?;
-            let Event::Key(key) = event::read()? else {
-                continue;
+            let key = match event::read()? {
+                Event::Key(key) => key,
+                Event::Mouse(souris) => {
+                    match souris.kind {
+                        MouseEventKind::ScrollUp => scroll = scroll.saturating_add(3),
+                        MouseEventKind::ScrollDown => scroll = scroll.saturating_sub(3),
+                        _ => {}
+                    }
+                    continue;
+                }
+                _ => continue,
             };
             if key.kind == KeyEventKind::Release {
                 continue;
@@ -518,12 +529,14 @@ pub async fn run_tui(
                 }
                 KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     clear_for_prompt(&mut out)?;
+                    execute!(out, DisableMouseCapture)?;
                     terminal::disable_raw_mode()?;
                     let default_name = format!("session-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
                     let chosen = inquire::Text::new("Nom de la nouvelle session :")
                         .with_initial_value(&default_name)
                         .prompt_skippable();
                     terminal::enable_raw_mode()?;
+                    execute!(out, EnableMouseCapture)?;
                     match chosen {
                         Ok(Some(name)) if !name.trim().is_empty() => {
                             match switch_session(config, Some(name.trim())).await {
@@ -540,6 +553,7 @@ pub async fn run_tui(
                 }
                 KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     clear_for_prompt(&mut out)?;
+                    execute!(out, DisableMouseCapture)?;
                     terminal::disable_raw_mode()?;
                     let mut commands = available_command_names(config);
                     if commands.contains(&".agent") {
@@ -547,6 +561,7 @@ pub async fn run_tui(
                     }
                     let choice = Select::new("Commandes AIChat :", commands).prompt_skippable();
                     terminal::enable_raw_mode()?;
+                    execute!(out, EnableMouseCapture)?;
                     match choice {
                         Ok(Some(command)) => input = command.to_string(),
                         Ok(None) => {}
@@ -607,11 +622,13 @@ pub async fn run_tui(
                     if let Some((".codefile", Some(description))) = parse_command(&line) {
                         history.push("Génération des fichiers… Ctrl+C pour interrompre.".into());
                         draw(&mut out, config, &history, &input, &mut scroll, &[], 0)?;
+                        execute!(out, DisableMouseCapture)?;
                         terminal::disable_raw_mode()?;
                         abort_signal.reset();
                         let result =
                             codefile_generate(config, description, abort_signal.clone()).await;
                         terminal::enable_raw_mode()?;
+                        execute!(out, EnableMouseCapture)?;
                         history.pop();
                         match result {
                             Ok(report) => history.extend(report.lines().map(str::to_owned)),
@@ -655,6 +672,7 @@ pub async fn run_tui(
                             continue;
                         }
                         clear_for_prompt(&mut out)?;
+                        execute!(out, DisableMouseCapture)?;
                         terminal::disable_raw_mode()?;
                         abort_signal.reset();
                         let before_session = config
@@ -664,6 +682,7 @@ pub async fn run_tui(
                             .map(|session| session.name().to_string());
                         let result = run_repl_command(config, abort_signal.clone(), &line).await;
                         terminal::enable_raw_mode()?;
+                        execute!(out, EnableMouseCapture)?;
                         match result {
                             Ok(true) => break,
                             Ok(false) => {
@@ -686,6 +705,7 @@ pub async fn run_tui(
                     draw(&mut out, config, &history, &input, &mut scroll, &[], 0)?;
                     // Garder l’écran alternatif : les sorties des outils ne
                     // doivent pas se retrouver dans l’historique du terminal.
+                    execute!(out, DisableMouseCapture)?;
                     terminal::disable_raw_mode()?;
                     abort_signal.reset();
                     let input_obj = Input::from_str(config, &line, None);
@@ -712,6 +732,7 @@ pub async fn run_tui(
                     };
                     crate::utils::SPINNER_MUET.store(false, std::sync::atomic::Ordering::Relaxed);
                     terminal::enable_raw_mode()?;
+                    execute!(out, EnableMouseCapture)?;
                     history.remove(marque);
                     while let Ok(suite) = progres_rx.try_recv() {
                         appliquer_progres(&mut history, &mut live, suite);
