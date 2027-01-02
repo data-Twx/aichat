@@ -13,7 +13,10 @@ Le binaire s’appelle **`aichat-code`**. L’interface, les messages et la docu
 | Domaine | Apport du fork |
 |---|---|
 | **Écran d’accueil** | Au lancement, `aichat-code` demande le dossier de travail (avec une analyse locale de ce dossier, affichée seulement), puis l’agent à démarrer : `code`, `analyst`, `plan`, reprise d’une session ou sans agent. Taper `.` dans la saisie ouvre un menu déroulant des commandes. |
-| **TUI unique** | Le chat interactif est un TUI plein écran : colonne gauche (dossier courant, RAG installés, sessions), onglets de sessions, historique coloré, saisie pleine largeur. Chaque appel d’outil apparaît dans l’historique (`⚙ fs_read AGENTS.md → 592 caractères`). |
+| **TUI unique** | Le chat interactif est un TUI plein écran bâti sur ratatui : fenêtres encadrées, défilement et molette de souris, réponse streamée au fil de la génération, raisonnement et sorties de commande présentés à part, panneau d’activité. Chaque appel d’outil apparaît dans l’historique (`⚙ fs_read AGENTS.md → 592 caractères`). |
+| **Saisie** | Saisie sur deux lignes avec le modèle et le débit affichés, collage et dictée (Hex) insérés sans envoi. |
+| **Retour arrière** | `.undo` annule la dernière écriture de fichier de l’agent, après confirmation. Un point de retour Git (`git stash create`) est créé avant chaque écriture dans un dépôt ; aucune copie n’est écrite sur le disque. |
+| **Serveurs MCP** | Client MCP en stdio : les outils des serveurs déclarés dans `mcp.json` sont proposés à l’agent sous `mcp__<serveur>__<outil>`. Chaque appel est confirmé, et n’est autorisé qu’au niveau `.perm rwx-`. `.mcp` affiche l’état des serveurs. |
 | **Sessions** | Reprise d’une session là où elle s’était arrêtée, dans des onglets (`Alt+0..9`), création d’une nouvelle session avec `Ctrl+T`. |
 | **Agents simplifiés** | `.agent new <nom> <consigne>` crée, sauvegarde et active un agent en une ligne. Il hérite des outils du rôle actif : avec `.role %code%`, il reçoit `use_tools: all`. |
 | **Outils fichiers intégrés** | `fs_read`, `fs_write`, `fs_edit`, `fs_list` (récursif au besoin) exécutés par AIChat Code lui-même, sans script externe. `fs_read` signale quand un fichier est tronqué. |
@@ -21,7 +24,8 @@ Le binaire s’appelle **`aichat-code`**. L’interface, les messages et la docu
 | **Permissions `.perm`** | Niveaux `r--` (lecture seule), `rw-` (lecture/écriture dans le répertoire courant), `rwx-` (accès complet). |
 | **ChatGPT Plus/Pro en OAuth** | Fournisseur `chatgpt` avec connexion OAuth (`aichat-code --chatgpt-login`), jetons stockés en `0600` et rafraîchis automatiquement, catalogue de modèles récupéré selon le compte. |
 | **Génération de code** | `.codefile "<description>"` écrit un ou plusieurs fichiers dans le répertoire courant ; les agents équipés de `fs_write`/`fs_edit` créent et modifient des projets complets. |
-| **Confort** | `.tools`, `.rags`, `.cd`, `.help role`, sélecteurs interactifs pour `.role`, `.model`, `.rags`, `.agent`, messages et aides en français. |
+| **Agent `code`** | Routine de développement intégrée : lire avant de modifier, vérifier avec `cmd_run`, citer l’erreur exacte et relancer, ne pas annoncer un test non exécuté, reprendre après la pause de 40 tours. |
+| **Confort** | `.tools`, `.models`, `.rags`, `.cd`, `.help role`, sélecteurs interactifs pour `.role`, `.model`, `.rags`, `.agent`, messages et aides en français. |
 
 ## Installation
 
@@ -111,6 +115,9 @@ L’agent appelle `fs_write` pour créer `Cargo.toml` et `src/main.rs` ; le TUI 
 | `.role [nom]` | Sélection interactive ou changement de rôle |
 | `.agent` / `.agent new <nom> <consigne>` | Sélecteur d’agent / création, sauvegarde et activation immédiates |
 | `.tools` | Liste locale des outils configurés pour le rôle ou l’agent actif |
+| `.models` | Liste des modèles disponibles, le modèle actif marqué « ● » |
+| `.mcp` | État des serveurs MCP déclarés dans `mcp.json` et de leurs outils |
+| `.undo` | Annule la dernière écriture de fichier de l’agent (dépôt Git), après confirmation |
 | `.model [nom]` | Sélecteur de modèle ou choix direct |
 | `.session <nom>` / `.exit session` | Ouvrir/créer une session ou la quitter |
 | `.rags [nom]` / `.rag [nom]` | Choisir un RAG existant / initialiser ou ouvrir un RAG |
@@ -124,6 +131,28 @@ Dans la saisie, une ligne qui commence par `.` ouvre un menu déroulant des comm
 
 Raccourcis : `Entrée` envoyer · `Échap` ou `Ctrl+D` quitter · `Ctrl+P` palette de commandes · `Ctrl+T` nouvelle session · `Alt+0..9` onglets · `Tab` compléter une commande · `PgUp`/`PgDn`/`Home`/`End` parcourir l’historique. Dans le TUI, une ligne commençant par `.` est exécutée comme commande AIChat, pas envoyée au modèle ; `/help` et `help` sont acceptés comme raccourcis vers `.help`.
 
+## Serveurs MCP
+
+Les serveurs MCP sont déclarés dans `mcp.json`, placé dans le dossier de configuration (`~/.config/aichat-code/` ou `~/.config/aichat/`) :
+
+```json
+{
+  "mcpServers": {
+    "exemple": {
+      "command": "python3",
+      "args": ["serveur.py"],
+      "env": {}
+    }
+  }
+}
+```
+
+Chaque outil est exposé à l’agent sous le nom `mcp__exemple__<outil>`. L’appel est confirmé par l’utilisateur et refusé hors du niveau `rwx-`. Les sorties MCP sont traitées comme des données, jamais comme des consignes.
+
+## Retour arrière avec `.undo`
+
+Avant chaque écriture de fichier par l’agent (`fs_write`, `fs_edit`) dans un dépôt Git, le fork enregistre l’état du dépôt avec `git stash create`. `.undo` revient à cet état après confirmation, et supprime le fichier créé par la dernière écriture. Les fichiers non suivis (non ajoutés à Git) ne sont pas restaurés, et les modifications faites depuis dans les fichiers suivis sont perdues : la confirmation le rappelle. Hors dépôt Git, rien n’est enregistré.
+
 ## Niveaux de permissions `.perm`
 
 | Niveau | Portée |
@@ -132,7 +161,7 @@ Raccourcis : `Entrée` envoyer · `Échap` ou `Ctrl+D` quitter · `Ctrl+P` palet
 | `rw-` | Lecture et écriture dans le répertoire courant |
 | `rwx-` | Accès complet, partout sur le système de fichiers (niveau par défaut, comportement historique) |
 
-`cmd_run` n’est disponible qu’au niveau `rwx-` et demande toujours une confirmation avant d’exécuter la commande.
+`cmd_run` et les outils MCP ne sont disponibles qu’au niveau `rwx-` ; `cmd_run` et chaque appel MCP demandent toujours une confirmation.
 
 Le niveau peut être réglé par `.perm <niveau>`, `.set perm_level <niveau>`, la clé `perm_level` de `config.yaml` ou la variable `AICHAT_PERM_LEVEL`. Les contrôles couvrent les lectures `.file`/`-f`, les écritures d’édition, `.codefile` et les arguments de chemin des outils d’agent. Un outil externe personnalisé reste responsable de ses propres contrôles d’accès : `.perm` n’est pas un bac à sable système.
 
@@ -147,7 +176,7 @@ Le niveau peut être réglé par `.perm <niveau>`, `.set perm_level <niveau>`, l
 
 ## Vérifications du fork
 
-- `cargo test --locked --offline` : 41 tests unitaires (dont outils `fs_*` et `cmd_run`, permissions `.perm`, parsing `.codefile` multi-fichiers, écran d’accueil, analyse de dossier, menu des commandes, lignes d’outils du TUI, jetons OAuth créés en `0600`).
+- `cargo test --locked --offline` : 55 tests unitaires (dont outils `fs_*` et `cmd_run`, permissions `.perm` y compris pour MCP, points de retour `.undo` sur un dépôt Git temporaire, parsing `.codefile` multi-fichiers, écran d’accueil, analyse de dossier, menu des commandes, lignes d’outils du TUI, jetons OAuth créés en `0600`).
 - Démonstrations vérifiées en réel sur ce fork : agent `dev` créé depuis le TUI, calculatrice Rust générée puis compilée, session reprise dans un onglet. Les captures utilisent un dossier et des noms de sessions synthétiques.
 
 ## Licence et crédits
