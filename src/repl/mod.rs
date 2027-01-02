@@ -29,7 +29,7 @@ const CODEFILE_PROMPT: &str = "Tu es un générateur de fichiers de code. À par
 d’abord une ligne « FILE: <chemin relatif du fichier> », puis un seul bloc de code Markdown contenant tout le contenu du fichier. \
 Répète ce motif pour chaque fichier. Aucun texte avant ni après, aucun commentaire d’explication hors du code.";
 
-static REPL_COMMANDS: LazyLock<[ReplCommand; 42]> = LazyLock::new(|| {
+static REPL_COMMANDS: LazyLock<[ReplCommand; 44]> = LazyLock::new(|| {
     [
         ReplCommand::new(".help", "Afficher ce guide d’aide", AssertState::pass()),
         ReplCommand::new(".models", "Lister les modèles disponibles (● = actif)", AssertState::pass()),
@@ -183,6 +183,8 @@ static REPL_COMMANDS: LazyLock<[ReplCommand; 42]> = LazyLock::new(|| {
         ReplCommand::new(".todo", "Afficher la liste de tâches de l’agent", AssertState::pass()),
         ReplCommand::new(".diff", "Afficher les modifications du dépôt Git courant", AssertState::pass()),
         ReplCommand::new(".check", "Vérifier après chaque écriture : .check auto | <commande> | off", AssertState::pass()),
+        ReplCommand::new(".auto", "Enchaîner analyse, plan puis exécution : .auto <objectif>", AssertState::pass()),
+        ReplCommand::new(".memoire", "Mémoire du projet : .memoire | noter <texte> | effacer", AssertState::pass()),
         ReplCommand::new(
             ".undo",
             "Annuler la dernière écriture (.undo) ou tout le dernier tour (.undo tour)",
@@ -271,6 +273,8 @@ pub async fn run_repl_command(
             }
             ".diff" => println!("{}", crate::snapshot::diff_depot()),
             ".check" => println!("{}", crate::check::texte_commande(args)),
+            ".memoire" => println!("{}", crate::memoire::texte_commande(args)),
+            ".auto" => lancer_auto(config, abort_signal.clone(), args.unwrap_or("")).await?,
             ".perm" => match args {
                 None => println!("{}", config.read().perm_info()),
                 Some(value) => {
@@ -711,6 +715,47 @@ async fn ask_avec_progres(
     );
     emettre(&mut files, &progres, resume);
     Ok(files)
+}
+
+/// `.auto <objectif>` : enchaîne analyste → plan → code, chaque phase recevant la sortie précédente.
+/// L'agent reste `code` à la fin. Échap ou Ctrl+C interrompt entre deux phases.
+async fn lancer_auto(config: &GlobalConfig, abort_signal: AbortSignal, objectif: &str) -> Result<()> {
+    let objectif = objectif.trim();
+    if objectif.is_empty() {
+        println!("Utilisation : .auto <objectif>");
+        return Ok(());
+    }
+    let phases = [
+        ("analyst", "Analyse"),
+        ("plan", "Planification"),
+        ("code", "Exécution"),
+    ];
+    let mut precedent = String::new();
+    for (numero, (agent, titre)) in phases.iter().enumerate() {
+        if abort_signal.aborted() {
+            bail!("Interrompu.");
+        }
+        println!("── Phase {}/{} · {titre} ({agent}) ──", numero + 1, phases.len());
+        if config.read().agent.is_some() {
+            config.write().exit_agent()?;
+        }
+        Config::use_agent(config, agent, None, abort_signal.clone()).await?;
+        let texte = if precedent.is_empty() {
+            objectif.to_string()
+        } else {
+            format!("{precedent}\n\n# Objectif\n{objectif}")
+        };
+        let input = Input::from_str(config, &texte, None);
+        ask(config, abort_signal.clone(), input, false, true).await?;
+        let sortie = config
+            .read()
+            .last_message
+            .as_ref()
+            .map(|m| m.output.clone())
+            .unwrap_or_default();
+        precedent = format!("# Sortie de la phase « {titre} » ({agent})\n{sortie}");
+    }
+    Ok(())
 }
 
 fn emettre(

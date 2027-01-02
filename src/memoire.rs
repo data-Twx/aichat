@@ -152,6 +152,31 @@ pub fn bloc_consigne(base: &Path, dossier: &Path) -> Option<String> {
     ))
 }
 
+/// Texte de la commande `.memoire` : liste, `noter <texte>` ou `effacer`.
+pub fn texte_commande(args: Option<&str>) -> String {
+    let dossier = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let store = dossier_stockage();
+    let args = args.map(str::trim).unwrap_or("");
+    let resultat = if args.is_empty() {
+        let notes = lire_notes(&store, &dossier);
+        if notes.is_empty() {
+            return "Mémoire vide pour ce projet. Ajoutez une note avec .memoire noter <texte>.".into();
+        }
+        let liste: Vec<String> = notes.iter().map(|n| format!("- {n}")).collect();
+        return format!("Mémoire du projet ({} note(s)) :\n{}", notes.len(), liste.join("\n"));
+    } else if args == "effacer" {
+        effacer(&store, &dossier)
+    } else if let Some(texte) = args.strip_prefix("noter ") {
+        noter(&store, &dossier, texte)
+    } else {
+        return "Utilisation : .memoire | .memoire noter <texte> | .memoire effacer".into();
+    };
+    match resultat {
+        Ok(message) => message,
+        Err(err) => format!("Erreur : {err:#}"),
+    }
+}
+
 /// Dossier de stockage réel : `<config>/projets`.
 pub fn dossier_stockage() -> PathBuf {
     crate::config::Config::config_dir().join("projets")

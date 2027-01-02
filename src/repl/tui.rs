@@ -1538,6 +1538,10 @@ pub async fn run_tui(
                                 Some(crate::snapshot::texte_commande(args))
                             }
                             ".todo" => Some(crate::todo::texte()),
+                            _ if trimmed == ".memoire" || trimmed.starts_with(".memoire ") => {
+                                let args = trimmed.strip_prefix(".memoire").map(str::trim).filter(|v| !v.is_empty());
+                                Some(crate::memoire::texte_commande(args))
+                            }
                             _ if trimmed == ".plan" || trimmed.starts_with(".plan ") => {
                                 let args = trimmed.strip_prefix(".plan").map(str::trim).filter(|v| !v.is_empty());
                                 let dossier = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
